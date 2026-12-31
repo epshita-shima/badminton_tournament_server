@@ -1,0 +1,13 @@
+import { rateLimit } from 'express-rate-limit'
+import { env } from '../config/env.js'
+
+export const loginRateLimiter = rateLimit({
+  windowMs: env.loginRateLimitWindowMs,
+  max: env.isTest ? 1000 : env.loginRateLimitMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many login attempts. Please try again later.',
+  },
+})
