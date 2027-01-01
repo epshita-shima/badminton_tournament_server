@@ -3,6 +3,7 @@ import cors from 'cors'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
 import { env } from './config/env.js'
+import { connectDatabase } from './config/db.js'
 import { UPLOADS_ROOT, ensureUploadDirectories } from './config/uploads.js'
 import routes from './routes/index.js'
 import { notFound } from './middleware/notFound.js'
@@ -38,6 +39,16 @@ app.get('/', (_req, res) => {
   })
 })
 
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await connectDatabase()
+    next()
+  } catch (error) {
+    next(error)
+  }
+})
 app.use('/api', routes)
 app.use(notFound)
 app.use(errorHandler)
+
+export default app

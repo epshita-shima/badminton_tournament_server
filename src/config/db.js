@@ -3,6 +3,7 @@ import { env } from './env.js'
 import { logger } from '../utils/logger.js'
 
 let listenersAttached = false
+let connectionPromise = null
 
 function attachConnectionListeners() {
   if (listenersAttached) {
@@ -18,10 +19,27 @@ function attachConnectionListeners() {
   })
 
   mongoose.connection.on('disconnected', () => {
+    connectionPromise = null
     logger.warn('MongoDB disconnected.')
   })
 
   listenersAttached = true
+}
+
+async function openDatabaseConnection() {
+  if (mongoose.connection.readyState === 1) {
+    return true
+  }
+
+  if (mongoose.connection.readyState === 2) {
+    await mongoose.connection.asPromise()
+    return mongoose.connection.readyState === 1
+  }
+
+  await mongoose.connect(env.mongoUri, {
+    serverSelectionTimeoutMS: 5000,
+  })
+  return true
 }
 
 export async function connectDatabase() {
@@ -34,27 +52,40 @@ export async function connectDatabase() {
     return false
   }
 
-  mongoose.set('strictQuery', true)
-  attachConnectionListeners()
-
-  try {
-    await mongoose.connect(env.mongoUri, {
-      serverSelectionTimeoutMS: 5000,
-    })
+  if (mongoose.connection.readyState === 1) {
     return true
-  } catch (error) {
-    logger.error('MongoDB connection failed.', error)
-
-    if (env.isProduction) {
-      throw new Error('Unable to connect to MongoDB in production.')
-    }
-
-    logger.warn('The API will continue without a database in non-production mode.')
-    return false
   }
+
+  if (!connectionPromise) {
+    mongoose.set('strictQuery', true)
+    attachConnectionListeners()
+
+    connectionPromise = openDatabaseConnection()
+      .then((connected) => {
+        if (!connected) {
+          connectionPromise = null
+        }
+        return connected
+      })
+      .catch((error) => {
+        connectionPromise = null
+        logger.error('MongoDB connection failed.', error)
+
+        if (env.isProduction) {
+          throw new Error('Unable to connect to MongoDB in production.')
+        }
+
+        logger.warn('The API will continue without a database in non-production mode.')
+        return false
+      })
+  }
+
+  return connectionPromise
 }
 
 export async function disconnectDatabase() {
+  connectionPromise = null
+
   if (mongoose.connection.readyState === 0) {
     return
   }
