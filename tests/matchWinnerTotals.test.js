@@ -169,6 +169,7 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
           teamB: String(away._id),
           matchDate: '2026-12-28',
           startTime,
+          matchNumber: String(startTime).replace(':', ''),
         },
       })
     ).payload.match
@@ -281,12 +282,12 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
     assert.equal(board.payload.scoreboard.match.winnerTeamId, String(teamB._id))
     assert.equal(board.payload.scoreboard.match.teamATotalPoints, 41)
     assert.equal(board.payload.scoreboard.match.teamBTotalPoints, 42)
-    assert.equal(board.payload.scoreboard.match.teamAMatchPoints, 0)
-    assert.equal(board.payload.scoreboard.match.teamBMatchPoints, 3)
-    assert.equal(board.payload.scoreboard.match.matchPoints.teamA, 0)
-    assert.equal(board.payload.scoreboard.match.matchPoints.teamB, 3)
-    assert.equal(exampleStandingA.tournamentPoints, 0)
-    assert.equal(exampleStandingB.tournamentPoints, 3)
+    assert.equal(board.payload.scoreboard.match.teamAMatchPoints, 1)
+    assert.equal(board.payload.scoreboard.match.teamBMatchPoints, 2)
+    assert.equal(board.payload.scoreboard.match.matchPoints.teamA, 1)
+    assert.equal(board.payload.scoreboard.match.matchPoints.teamB, 2)
+    assert.equal(exampleStandingA.tournamentPoints, 1)
+    assert.equal(exampleStandingB.tournamentPoints, 2)
     assert.equal(exampleStandingA.matchesPlayed, 1)
     assert.equal(exampleStandingB.matchesWon, 1)
     assert.equal(exampleStandingA.setsWon, 1)
@@ -296,8 +297,8 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
     assert.equal(publicBoard.payload.scoreboard.teamB.gamesWon, 2)
     assert.equal(publicBoard.payload.scoreboard.match.teamATotalPoints, 41)
     assert.equal(publicBoard.payload.scoreboard.match.teamBTotalPoints, 42)
-    assert.equal(publicBoard.payload.scoreboard.match.teamAMatchPoints, 0)
-    assert.equal(publicBoard.payload.scoreboard.match.teamBMatchPoints, 3)
+    assert.equal(publicBoard.payload.scoreboard.match.teamAMatchPoints, 1)
+    assert.equal(publicBoard.payload.scoreboard.match.teamBMatchPoints, 2)
     assert.deepEqual(
       publicBoard.payload.scoreboard.games.map((game) => [game.teamAScore, game.teamBScore, game.status]),
       board.payload.scoreboard.games.map((game) => [game.teamAScore, game.teamBScore, game.status]),
@@ -351,11 +352,11 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
     assert.equal(board.payload.scoreboard.match.winnerTeamId, String(teamE._id))
     assert.equal(board.payload.scoreboard.match.teamATotalPoints, 40)
     assert.equal(board.payload.scoreboard.match.teamBTotalPoints, 41)
-    assert.equal(board.payload.scoreboard.match.teamAMatchPoints, 3)
-    assert.equal(board.payload.scoreboard.match.teamBMatchPoints, 0)
+    assert.equal(board.payload.scoreboard.match.teamAMatchPoints, 2)
+    assert.equal(board.payload.scoreboard.match.teamBMatchPoints, 1)
   })
 
-  test('awards 3 tournament points to each completed match winner', async () => {
+  test('awards one tournament point for each set won in a completed match', async () => {
     const extraMatch = await createAssignedMatch(teamA, teamB, '14:00')
     seriesMatches = [extraMatch]
     const finished = await winMatchTwoNil(extraMatch, teamB, teamB.players[1])
@@ -366,9 +367,9 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
     const standings = await request(`/api/v1/tournaments/${tournamentId}/standings`, { token })
     const standingA = standings.payload.standings.find((item) => item.teamId === String(teamA._id))
     const standingB = standings.payload.standings.find((item) => item.teamId === String(teamB._id))
-    assert.equal(standingA.tournamentPoints, 0)
+    assert.equal(standingA.tournamentPoints, 1)
     assert.equal(standingA.matchesLost, 2)
-    assert.equal(standingB.tournamentPoints, 6)
+    assert.equal(standingB.tournamentPoints, 5)
     assert.equal(standingB.matchesWon, 2)
     assert.equal(standingB.setsWon >= 4, true)
     assert.equal(standingA.totalPointsScored > 0, true)
@@ -392,7 +393,7 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
 
     const afterUndo = await request(`/api/v1/tournaments/${tournamentId}/standings`, { token })
     const undoneStandingB = afterUndo.payload.standings.find((item) => item.teamId === String(teamB._id))
-    assert.equal(undoneStandingB.tournamentPoints, 3)
+    assert.equal(undoneStandingB.tournamentPoints, 2)
 
     const restored = await scorePoint(lastMatch, teamB, teamB.players[1])
     assert.equal(restored.payload.scoreboard.match.status, 'completed')
@@ -417,7 +418,7 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
 
     const standings = await request(`/api/v1/tournaments/${tournamentId}/standings`, { token })
     const standingB = standings.payload.standings.find((item) => item.teamId === String(teamB._id))
-    assert.equal(standingB.tournamentPoints, 6)
+    assert.equal(standingB.tournamentPoints, 5)
   })
 
   test('recalculates tournament points when a completed match correction changes the winner', async () => {
@@ -452,8 +453,8 @@ describe('match winner, sets won, totals, and series points', { concurrency: 1 }
     assert.equal(nextSet.payload.scoreboard.currentGame.gameNumber, 3)
     const finished = await scoreMany(lastMatch, teamA, teamA.players[0], 15)
     assert.equal(finished.payload.scoreboard.match.winnerTeamId, String(teamA._id))
-    assert.equal(finished.payload.scoreboard.match.teamAMatchPoints, 3)
-    assert.equal(finished.payload.scoreboard.match.teamBMatchPoints, 0)
+    assert.equal(finished.payload.scoreboard.match.teamAMatchPoints, 2)
+    assert.equal(finished.payload.scoreboard.match.teamBMatchPoints, 1)
 
     const standings = await request(`/api/v1/tournaments/${tournamentId}/standings`, { token })
     const standingA = standings.payload.standings.find((item) => item.teamId === String(teamA._id))

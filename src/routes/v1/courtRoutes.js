@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import {
   createCourtHandler,
+  deleteCourtHandler,
   getCourtHandler,
   getCourtOverviewHandler,
   listCourtsHandler,
@@ -21,5 +22,6 @@ router.post('/', managers, rejectViewerWrites, createCourtHandler)
 router.get('/:courtId', getCourtHandler)
 router.patch('/:courtId', managers, rejectViewerWrites, updateCourtHandler)
 router.patch('/:courtId/status', managers, rejectViewerWrites, updateCourtStatusHandler)
+router.delete('/:courtId', managers, rejectViewerWrites, deleteCourtHandler)
 
 export default router

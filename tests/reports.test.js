@@ -200,6 +200,7 @@ describe('match and team reports', { concurrency: 1 }, () => {
           teamB: String(teamB._id),
           matchDate: '2026-12-28',
           startTime: '10:00',
+          matchNumber: '001',
         },
       })
     ).payload.match
@@ -213,6 +214,7 @@ describe('match and team reports', { concurrency: 1 }, () => {
           teamB: String(teamB._id),
           matchDate: '2026-12-29',
           startTime: '11:00',
+          matchNumber: '002',
         },
       })
     ).payload.match
@@ -226,6 +228,7 @@ describe('match and team reports', { concurrency: 1 }, () => {
           teamB: String(teamA._id),
           matchDate: '2026-12-27',
           startTime: '09:00',
+          matchNumber: '003',
         },
       })
     ).payload.match
@@ -254,11 +257,15 @@ describe('match and team reports', { concurrency: 1 }, () => {
     assert.equal(completed.set1Score, '15-0')
     assert.equal(completed.set2Score, '15-0')
     assert.equal(completed.set3Score, 'Auto-awarded (15–0)')
+    assert.equal(completed.teamATournamentPoints, 3)
+    assert.equal(completed.teamBTournamentPoints, 0)
     assert.equal(completed.winningTeam, 'Report Team A')
     assert.equal(completed.teamAPlayer1, 'RPA A')
     assert.equal(completed.court, 'Report Court')
     assert.equal(scheduled.winningTeam, '')
     assert.equal(scheduled.set1Score, '-')
+    assert.equal(scheduled.teamATournamentPoints, null)
+    assert.equal(scheduled.teamATournamentPointsLabel, 'Pending')
 
     const teamFiltered = await request(
       `/api/v1/reports/matches?tournamentId=${tournamentId}&teamId=${teamA._id}&status=completed`,
@@ -280,6 +287,118 @@ describe('match and team reports', { concurrency: 1 }, () => {
     )
     assert.equal(dated.payload.report.rows.length, 1)
     assert.equal(dated.payload.report.rows[0].matchStatus, 'scheduled')
+  })
+
+  test('returns the detailed match report with every status and per-set scores', async () => {
+    const path = `/api/v1/reports/matches/detailed?tournamentId=${tournamentId}`
+    const report = await request(path, { token: superToken })
+    assert.equal(report.response.status, 200, report.payload.message)
+    const { title, rows } = report.payload.report
+    assert.equal(title, 'Detailed Match Schedule & Score Entry Report')
+    assert.deepEqual(rows.map((row) => row.matchStatus), ['cancelled', 'completed', 'scheduled'])
+
+    const completed = rows[1]
+    assert.equal(completed.matchDate, '2026-12-28')
+    assert.equal(completed.day, 'Monday')
+    assert.equal(completed.court, 'Report Court')
+    assert.equal(completed.startTime, '10:00')
+    assert.equal(completed.team, '')
+    assert.equal(completed.round, '')
+    assert.equal(completed.team1Name, 'Report Team A')
+    assert.equal(completed.team1Players, 'RPA A & RPA B')
+    assert.equal(completed.team2Name, 'Report Team B')
+    assert.equal(completed.team2Players, 'RPB A & RPB B')
+    assert.deepEqual([completed.set1Team1, completed.set1Team2], [15, 0])
+    assert.deepEqual([completed.set2Team1, completed.set2Team2], [15, 0])
+    assert.deepEqual([completed.set3Team1, completed.set3Team2], [15, 0])
+    assert.equal(completed.set3AutoAwarded, true)
+    assert.equal(completed.winningTeam, 'Report Team A')
+    assert.deepEqual([completed.totalPointTeam1, completed.totalPointTeam2], [45, 0])
+    assert.equal(completed.team1TournamentPoints, 3)
+    assert.equal(completed.team2TournamentPoints, 0)
+
+    const scheduled = rows[2]
+    assert.equal(scheduled.court, '')
+    assert.equal(scheduled.set1Team1, null)
+    assert.equal(scheduled.set3Team2, null)
+    assert.equal(scheduled.set3AutoAwarded, false)
+    assert.equal(scheduled.winningTeam, '')
+    assert.equal(scheduled.totalPointTeam1, null)
+  })
+
+  test('does not count a set that was not required and keeps the auto-award on the Team 2 side', async () => {
+    const { Game } = await import('../src/models/index.js')
+    const setThree = await Game.findOne({ matchId: completedMatch.id, gameNumber: 3 }).lean()
+    const path = `/api/v1/reports/matches/detailed?tournamentId=${tournamentId}&status=completed`
+
+    await Game.updateOne({ _id: setThree._id }, { status: 'not_required', autoAwarded: false, teamAScore: 0 })
+    const notRequired = (await request(path, { token: superToken })).payload.report.rows[0]
+    assert.deepEqual([notRequired.set3Team1, notRequired.set3Team2], [null, null])
+    assert.deepEqual([notRequired.totalPointTeam1, notRequired.totalPointTeam2], [30, 0])
+
+    await Game.updateOne({ _id: setThree._id }, { status: 'completed', autoAwarded: true, teamAScore: 0, teamBScore: 15 })
+    const teamTwo = (await request(path, { token: superToken })).payload.report.rows[0]
+    assert.deepEqual([teamTwo.set3Team1, teamTwo.set3Team2, teamTwo.set3AutoAwarded], [0, 15, true])
+
+    await Game.replaceOne({ _id: setThree._id }, setThree)
+  })
+
+  test('filters the detailed match report and shows a stored round name', async () => {
+    const { Match } = await import('../src/models/index.js')
+    await Match.updateOne({ _id: scheduledMatch.id }, { roundName: 'Quarter-Final' })
+    const base = `/api/v1/reports/matches/detailed?tournamentId=${tournamentId}`
+
+    const dated = await request(`${base}&dateFrom=2026-12-29&dateTo=2026-12-29`, { token: superToken })
+    assert.equal(dated.payload.report.rows.length, 1)
+    assert.equal(dated.payload.report.rows[0].round, 'Quarter-Final')
+
+    const cancelled = await request(`${base}&status=cancelled&teamId=${teamA._id}`, { token: superToken })
+    assert.equal(cancelled.payload.report.rows.length, 1)
+    assert.equal(cancelled.payload.report.team.name, 'Report Team A')
+
+    const invalidStatus = await request(`${base}&status=unknown`, { token: superToken })
+    assert.equal(invalidStatus.response.status, 400)
+
+    const foreignTeam = await createRegisteredTeam({
+      tournamentId: otherTournamentId,
+      name: 'Foreign Team',
+      createdBy: teamA.createdBy,
+      prefix: 'FRN',
+    })
+    const foreign = await request(`${base}&teamId=${foreignTeam._id}`, { token: adminToken })
+    assert.equal(foreign.response.status, 400)
+    assert.doesNotMatch(JSON.stringify(foreign.payload), /Foreign Team/)
+  })
+
+  test('enforces detailed report access and exports its PDF', async () => {
+    const path = `/api/v1/reports/matches/detailed`
+    const anonymous = await request(`${path}?tournamentId=${tournamentId}`)
+    assert.equal(anonymous.response.status, 401)
+
+    for (const suffix of ['', '/pdf']) {
+      const blocked = await request(`${path}${suffix}?tournamentId=${tournamentId}`, { token: otherAdminToken })
+      assert.equal(blocked.response.status, 403)
+    }
+
+    for (const token of [scorekeeperToken, viewerToken]) {
+      const view = await request(`${path}?tournamentId=${tournamentId}`, { token })
+      assert.equal(view.response.status, 200, view.payload.message)
+      assert.equal(view.payload.report.permissions.canExport, false)
+      const exported = await request(`${path}/pdf?tournamentId=${tournamentId}`, { token })
+      assert.equal(exported.response.status, 403)
+    }
+
+    const pdf = await request(`${path}/pdf?tournamentId=${tournamentId}&status=completed`, {
+      token: adminToken,
+      raw: true,
+    })
+    assert.equal(pdf.response.status, 200)
+    assert.equal(pdf.response.headers.get('content-type'), 'application/pdf')
+    const content = pdf.buffer.toString('latin1')
+    assert.match(content, /Detailed Match Schedule & Score Entry Report/)
+    assert.match(content, /Filters: Match Status: Completed/)
+    assert.doesNotMatch(content, /Date From/)
+    assert.match(content, /\(\\\(15\x960\\\)\)/)
   })
 
   test('returns a team report with existing team and player data', async () => {
@@ -339,6 +458,7 @@ describe('match and team reports', { concurrency: 1 }, () => {
     assert.match(pdf.buffer.toString('utf8'), /Match Schedule & Results/)
     assert.match(pdf.buffer.toString('utf8'), /Reports Open/)
     assert.match(pdf.buffer.toString('utf8'), /Page 1 of/)
+    assert.match(pdf.buffer.toString('latin1'), /T1 Pts/)
 
     const teamPdf = await request(`/api/v1/reports/teams/pdf?tournamentId=${tournamentId}&teamId=${teamA._id}`, {
       token: adminToken,

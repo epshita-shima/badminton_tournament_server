@@ -17,6 +17,7 @@ let mongoServer
 let server
 let baseUrl
 let User
+let Tournament
 let hashPassword
 let app
 
@@ -91,8 +92,6 @@ function tournamentPayload(overrides = {}) {
     name: 'City Open',
     tournamentDate: '2026-04-20',
     venue: 'Main Hall',
-    registrationStartDate: '2026-03-01',
-    registrationEndDate: '2026-04-10',
     description: 'Annual club championship',
     organizer: 'MNR',
     ...overrides,
@@ -106,7 +105,7 @@ before(async () => {
   process.env.MONGODB_URI = mongoServer.getUri()
 
   ;({ app } = await import('../src/app.js'))
-  ;({ User } = await import('../src/models/index.js'))
+  ;({ Tournament, User } = await import('../src/models/index.js'))
   ;({ hashPassword } = await import('../src/utils/password.js'))
 
   await mongoose.connect(process.env.MONGODB_URI)
@@ -175,18 +174,46 @@ describe('tournament management', { concurrency: 1 }, () => {
     assert.match(payload.message, /required|must be a valid date/)
   })
 
-  test('rejects invalid registration dates', async () => {
+  test('ignores registration dates sent by an older client', async () => {
     const token = await login('super@example.com')
     const { response, payload } = await request('/api/v1/tournaments', {
       method: 'POST',
       token,
       body: tournamentPayload({
-        registrationStartDate: '2026-04-12',
+        name: 'Older Client Cup',
+        registrationStartDate: 'not-a-date',
         registrationEndDate: '2026-04-10',
       }),
     })
-    assert.equal(response.status, 400)
-    assert.match(payload.message, /Registration start date/)
+    assert.equal(response.status, 201, payload.message)
+
+    const stored = await Tournament.findById(payload.tournament.id).lean()
+    assert.equal(stored.registrationStartDate, undefined)
+    assert.equal(stored.registrationEndDate, undefined)
+  })
+
+  test('keeps stored registration dates when a tournament is edited or moved earlier', async () => {
+    const token = await login('super@example.com')
+    const historical = await Tournament.create({
+      name: 'Historical Cup',
+      venue: 'Main Hall',
+      startDate: new Date('2026-04-20'),
+      registrationStartDate: new Date('2026-03-01'),
+      registrationEndDate: new Date('2026-04-10'),
+      createdBy: (await User.findOne({ email: 'super@example.com' }))._id,
+    })
+
+    const { response, payload } = await request(`/api/v1/tournaments/${historical._id}`, {
+      method: 'PATCH',
+      token,
+      body: { tournamentDate: '2026-04-05', registrationEndDate: '2026-04-01' },
+    })
+    assert.equal(response.status, 200, payload.message)
+    assert.equal(payload.tournament.tournamentDate, '2026-04-05')
+
+    const stored = await Tournament.findById(historical._id).lean()
+    assert.equal(stored.registrationStartDate.toISOString().slice(0, 10), '2026-03-01')
+    assert.equal(stored.registrationEndDate.toISOString().slice(0, 10), '2026-04-10')
   })
 
   test('keeps the official scoring configuration when an update is requested', async () => {

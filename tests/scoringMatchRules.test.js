@@ -152,6 +152,7 @@ describe('official match scoring and standings', { concurrency: 1 }, () => {
           teamB: String(away._id),
           matchDate: '2026-12-28',
           startTime,
+          matchNumber: String(startTime).replace(':', ''),
         },
       })
     ).payload.match
@@ -299,8 +300,8 @@ describe('official match scoring and standings', { concurrency: 1 }, () => {
     assert.equal(standingA.matchesWon, 1)
     assert.equal(standingB.tournamentPoints, 0)
     assert.equal(standingB.matchesLost, 1)
-    assert.equal(standingC.tournamentPoints, 0)
-    assert.equal(standingD.tournamentPoints, 3)
+    assert.equal(standingC.tournamentPoints, 1)
+    assert.equal(standingD.tournamentPoints, 2)
     assert.equal(standingA.matchesPlayed, 1)
     assert.equal(standingB.matchesPlayed, 1)
     assert.equal(standings.payload.standings[0].tournamentPoints >= standings.payload.standings[1].tournamentPoints, true)

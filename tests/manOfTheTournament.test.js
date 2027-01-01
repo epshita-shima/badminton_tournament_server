@@ -106,6 +106,7 @@ async function createAssignedMatch({ token, tournamentId, teamA, teamB, courtId,
       teamB: String(teamB._id),
       matchDate: '2026-12-28',
       startTime,
+      matchNumber: String(startTime).replace(':', ''),
     },
   })
   assert.equal(created.response.status, 201, created.payload.message)

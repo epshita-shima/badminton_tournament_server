@@ -34,13 +34,14 @@ describe('role permissions', () => {
     assert.equal(canWriteApplicationData({ role: USER_ROLES.SCOREKEEPER, isActive: true }), true)
   })
 
-  test('scorekeepers can access assigned and unassigned matches', () => {
+  test('scorekeepers can score only matches assigned to them', () => {
     const scorekeeper = { _id: scorekeeperId, role: USER_ROLES.SCOREKEEPER, isActive: true }
     const assignedMatch = { tournamentId, assignedScorekeeperId: scorekeeperId }
     const unassignedMatch = { tournamentId, assignedScorekeeperId: otherScorekeeperId }
 
     assert.equal(canAccessMatch(scorekeeper, assignedMatch, { write: true }), true)
-    assert.equal(canAccessMatch(scorekeeper, unassignedMatch, { write: true }), true)
+    assert.equal(canAccessMatch(scorekeeper, unassignedMatch, { write: true }), false)
+    assert.equal(canAccessMatch(scorekeeper, unassignedMatch, { write: false }), true)
     assert.equal(canAccessMatch({ role: USER_ROLES.VIEWER, isActive: true }, unassignedMatch, { write: true }), false)
   })
 

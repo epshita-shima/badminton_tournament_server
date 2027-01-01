@@ -1,3 +1,4 @@
+import mongoose from 'mongoose'
 import { Game } from '../models/Game.js'
 import { Match } from '../models/Match.js'
 import { Team } from '../models/Team.js'
@@ -11,8 +12,18 @@ import {
 import { USER_ROLES } from '../constants/roles.js'
 import { formatDateOnly } from '../utils/dateOnly.js'
 import { formatMatchCode } from '../utils/sanitizeMatch.js'
+import { pairDisplayName, teamPairPopulate } from '../utils/teamDisplay.js'
+import { matchTournamentPointsDisplay } from './standingsCalculation.js'
 import { canManageTournaments } from './permissionService.js'
-import { buildAccessFilter } from './tournamentService.js'
+import { buildAccessFilter, canAccessTournament } from './tournamentService.js'
+import { buildLeagueQualificationReview } from './qualificationReviewService.js'
+import { buildLeagueTables } from './standingsService.js'
+import { withSafeTransaction } from './transactionService.js'
+import { syncGroupAKnockoutProgression } from './groupAKnockoutService.js'
+import { syncGroupBKnockoutProgression } from './groupBKnockoutService.js'
+import { AppError } from '../utils/AppError.js'
+import { assertValidObjectId } from '../validators/objectId.js'
+import { competitionLabel } from '../utils/competitionLabel.js'
 
 const LIVE_LIMIT = 6
 const UPCOMING_LIMIT = 6
@@ -31,10 +42,10 @@ const ACTIVE_MATCH_STATUSES = [
 
 const MATCH_POPULATE = [
   { path: 'tournamentId', select: 'name status' },
-  { path: 'teamA', select: 'name' },
-  { path: 'teamB', select: 'name' },
+  teamPairPopulate('teamA'),
+  teamPairPopulate('teamB'),
   { path: 'courtId', select: 'name code' },
-  { path: 'winnerTeamId', select: 'name' },
+  teamPairPopulate('winnerTeamId'),
 ]
 
 function emptyKpis() {
@@ -59,18 +70,49 @@ function statusCountMap(rows) {
   }, {})
 }
 
-function teamName(team, fallback) {
-  if (team && typeof team === 'object' && team.name) {
-    return team.name
+function matchTeam(team) {
+  return {
+    id: team ? String(team._id || team) : null,
+    name: team?.name || '',
+    pairName: pairDisplayName(team),
+    officialTeamId: team?.officialTeamId || null,
   }
-  return fallback
 }
 
-function teamId(team) {
-  if (!team) {
-    return null
+function leaguePointsByTeamId(leagueTables = []) {
+  const points = new Map()
+  for (const table of leagueTables) {
+    for (const row of table.standings || []) {
+      points.set(String(row.teamId), row.tournamentPoints ?? 0)
+    }
   }
-  return String(team._id || team)
+  return points
+}
+
+function standingsOverviewFromTables(leagueTables = []) {
+  return leagueTables.map((table) => {
+    const leader = (table.standings || []).find((row) => row.position === 1) || null
+    return {
+      key: table.key,
+      title: table.title,
+      configured: table.configured,
+      teamCount: (table.standings || []).length,
+      leaderPairName: leader?.pairName || '',
+      leaderOfficialTeamId: leader?.officialTeamId || null,
+      leaderPoints: leader?.tournamentPoints ?? 0,
+      tied: Boolean((table.standings || []).some((row) => row.rankingTied || row.requiresAdminReview)),
+      rows: (table.standings || []).map((row) => ({
+        teamId: row.teamId,
+        officialTeamId: row.officialTeamId || null,
+        pairName: row.pairName || '',
+        matchesPlayed: row.matchesPlayed || 0,
+        tournamentPoints: row.tournamentPoints ?? 0,
+        extra: row.extra ?? 0,
+        position: row.position,
+        rankingTied: Boolean(row.rankingTied),
+      })),
+    }
+  })
 }
 
 function courtPayload(court) {
@@ -102,7 +144,7 @@ function serializeMatchBase(match) {
   const tournament = match.tournamentId && typeof match.tournamentId === 'object' ? match.tournamentId : null
   return {
     id: String(match._id),
-    matchNumber: match.matchNumber,
+    matchNumber: formatMatchCode(match.matchNumber),
     matchCode: formatMatchCode(match.matchNumber),
     status: match.status,
     matchDate: formatDateOnly(match.matchDate) || formatDateOnly(match.scheduledAt),
@@ -110,14 +152,12 @@ function serializeMatchBase(match) {
     completedAt: match.completedAt || null,
     tournamentId: String(tournament?._id || match.tournamentId),
     tournamentName: tournament?.name || '',
-    teamA: {
-      id: teamId(match.teamA),
-      name: teamName(match.teamA, 'Team A'),
-    },
-    teamB: {
-      id: teamId(match.teamB),
-      name: teamName(match.teamB, 'Team B'),
-    },
+    teamA: matchTeam(match.teamA),
+    teamB: matchTeam(match.teamB),
+    teamAPlaceholder: match.teamAPlaceholder || '',
+    teamBPlaceholder: match.teamBPlaceholder || '',
+    competitionLabel: competitionLabel(match),
+    roundName: match.roundName || '',
     court: courtPayload(match.courtId),
   }
 }
@@ -268,16 +308,27 @@ async function loadRecentResults(tournamentIds) {
       (game) => game.status === GAME_STATUSES.COMPLETED,
     )
     const winner = match.winnerTeamId && typeof match.winnerTeamId === 'object' ? match.winnerTeamId : null
+    const points = matchTournamentPointsDisplay(match, gamesByMatch.get(String(match._id)) || [])
     return {
       ...serializeMatchBase(match),
       winnerTeamId: winner ? String(winner._id) : match.winnerTeamId ? String(match.winnerTeamId) : null,
       winnerName: winner?.name || '',
+      winnerPairName: winner ? pairDisplayName(winner) : '',
       sets: games.map((game) => ({
         gameNumber: game.gameNumber,
         teamAScore: game.teamAScore || 0,
         teamBScore: game.teamBScore || 0,
         autoAwarded: Boolean(game.autoAwarded),
       })),
+      teamATournamentPoints: points.teamA,
+      teamBTournamentPoints: points.teamB,
+      tournamentPointsFinal: points.final,
+      tournamentPointsStatus: points.status,
+      tournamentPointsLabel: points.label,
+      matchPoints: {
+        teamA: points.teamA ?? 0,
+        teamB: points.teamB ?? 0,
+      },
     }
   })
 }
@@ -380,17 +431,19 @@ async function loadRecentTeams(tournamentIds) {
   return teams.map((team) => ({
     id: String(team._id),
     name: team.name,
+    pairName: pairDisplayName(team),
     tournamentId: String(team.tournamentId?._id || team.tournamentId),
     tournamentName: team.tournamentId?.name || '',
     players: (team.players || []).map((player) => player.name).filter(Boolean),
   }))
 }
 
-async function loadTeamPerformance(tournamentIds) {
+async function loadTeamPerformance(tournamentIds, leagueTables = []) {
   if (!tournamentIds.length) {
     return []
   }
 
+  const pointsByTeam = leaguePointsByTeamId(leagueTables)
   const rows = await Match.aggregate([
     {
       $match: {
@@ -426,7 +479,8 @@ async function loadTeamPerformance(tournamentIds) {
 
   const teams = await Team.find({ _id: { $in: rows.map((row) => row._id) } })
     .populate('tournamentId', 'name')
-    .select('name tournamentId')
+    .populate('players', 'name')
+    .select('name tournamentId players officialTeamId')
     .lean()
   const teamsById = new Map(teams.map((team) => [String(team._id), team]))
 
@@ -439,18 +493,162 @@ async function loadTeamPerformance(tournamentIds) {
       return {
         id: String(team._id),
         name: team.name,
+        pairName: pairDisplayName(team),
         tournamentId: String(team.tournamentId?._id || team.tournamentId),
         tournamentName: team.tournamentId?.name || '',
+        officialTeamId: team.officialTeamId || null,
         played: row.played,
         wins: row.wins,
         losses: row.losses,
         winPercentage: row.played > 0 ? Math.round((row.wins / row.played) * 100) : null,
+        tournamentPoints: pointsByTeam.has(String(team._id)) ? pointsByTeam.get(String(team._id)) : null,
       }
     })
     .filter(Boolean)
 }
 
-export async function getDashboardSummary(actor) {
+async function attachLeaguePointsToPerformance(performance) {
+  if (!performance.length) {
+    return performance
+  }
+
+  const tournamentIds = [...new Set(performance.map((team) => team.tournamentId).filter(Boolean))]
+  const pointsByTeam = new Map()
+  for (const tournamentId of tournamentIds) {
+    const tournament = await Tournament.findById(tournamentId)
+    if (!tournament) {
+      continue
+    }
+    const league = await buildLeagueTables(tournament)
+    for (const [teamId, points] of leaguePointsByTeamId(league.leagueTables)) {
+      pointsByTeam.set(teamId, points)
+    }
+  }
+
+  return performance.map((team) => ({
+    ...team,
+    tournamentPoints: pointsByTeam.has(team.id) ? pointsByTeam.get(team.id) : null,
+  }))
+}
+
+function asTournamentObjectId(tournamentId) {
+  return mongoose.Types.ObjectId.isValid(tournamentId) ? new mongoose.Types.ObjectId(String(tournamentId)) : tournamentId
+}
+
+function finalStatus(match) {
+  if (!match) return 'not_generated'
+  if (match.status === MATCH_STATUSES.COMPLETED) return 'completed'
+  if (match.status === MATCH_STATUSES.LIVE) return 'live'
+  return match.status || 'scheduled'
+}
+
+async function loadTournamentOperations(actor, tournamentId) {
+  if (!tournamentId) return null
+  assertValidObjectId(tournamentId, 'tournamentId')
+  const tournament = await Tournament.findById(tournamentId)
+  if (!tournament) {
+    throw new AppError('Tournament not found.', 404)
+  }
+  if (!canAccessTournament(actor, tournament)) {
+    throw new AppError('You are not allowed to access this tournament.', 403)
+  }
+
+  await withSafeTransaction(async (session) => {
+    await syncGroupAKnockoutProgression(tournament._id, session)
+    await syncGroupBKnockoutProgression(tournament._id, session)
+  })
+
+  const tournamentIds = [tournament._id]
+  const [
+    totalTeams,
+    totalPlayers,
+    matches,
+    liveMatches,
+    upcomingMatches,
+    recentResults,
+    qualification,
+    league,
+  ] = await Promise.all([
+    Team.countDocuments({
+      tournamentId: tournament._id,
+      registrationStatus: TEAM_REGISTRATION_STATUSES.REGISTERED,
+    }),
+    loadPlayerCount(tournamentIds),
+    Match.find({ tournamentId: tournament._id, status: { $in: ACTIVE_MATCH_STATUSES } }).lean(),
+    loadLiveMatches(tournamentIds),
+    loadUpcomingMatches(tournamentIds),
+    loadRecentResults(tournamentIds),
+    buildLeagueQualificationReview(tournament),
+    buildLeagueTables(tournament),
+  ])
+
+  const leagueMatches = matches.filter((match) => match.stage !== 'knockout').length
+  const knockoutMatches = matches.filter((match) => match.stage === 'knockout').length
+  const groupAMatches = matches.filter((match) => match.bracketKey === 'group-a')
+  const groupBMatches = matches.filter((match) => match.bracketKey === 'group-b')
+  const groupAFinal = groupAMatches.find((match) => match.fixtureKey === 'final') || null
+  const groupBFinal = groupBMatches.find((match) => match.fixtureKey === 'final') || null
+
+  return {
+    tournament: {
+      id: String(tournament._id),
+      name: tournament.name,
+      status: tournament.status,
+    },
+    kpis: {
+      totalTeams,
+      totalPlayers,
+      totalMatches: matches.length,
+      leagueMatches,
+      knockoutMatches,
+      scheduledMatches: matches.filter((match) => match.status === MATCH_STATUSES.SCHEDULED).length,
+      liveMatches: matches.filter((match) => match.status === MATCH_STATUSES.LIVE).length,
+      completedMatches: matches.filter((match) => match.status === MATCH_STATUSES.COMPLETED).length,
+      upcomingMatches: matches.filter((match) =>
+        [MATCH_STATUSES.SCHEDULED, MATCH_STATUSES.READY].includes(match.status),
+      ).length,
+      qualifiedTeams: (qualification.qualifiedTeams || []).length,
+      groupAFinalStatus: finalStatus(groupAFinal),
+      groupBFinalStatus: finalStatus(groupBFinal),
+    },
+    liveMatches,
+    upcomingMatches,
+    recentResults,
+    leagueTables: league.leagueTables || [],
+    leagueReview: league.leagueReview,
+    standingsOverview: standingsOverviewFromTables(league.leagueTables || []),
+    qualificationOverview: {
+      ready: Boolean(qualification.ready),
+      qualifiedTeams: qualification.qualifiedTeams || [],
+      slots: (qualification.slots || []).map((slot) => ({
+        key: slot.key,
+        title: slot.groupTitle || slot.title || slot.key,
+        ready: Boolean(slot.ready),
+        leagueComplete: Boolean(slot.leagueComplete),
+        tie: slot.tie || null,
+        qualifyCount: slot.qualifyCount,
+        qualifiedCount: (slot.standings || []).filter((row) => row.qualificationReviewStatus === 'qualified').length,
+        message: slot.message || '',
+      })),
+    },
+    knockoutSummary: {
+      groupA: {
+        generated: groupAMatches.length > 0,
+        total: groupAMatches.length,
+        completed: groupAMatches.filter((match) => match.status === MATCH_STATUSES.COMPLETED).length,
+        finalStatus: finalStatus(groupAFinal),
+      },
+      groupB: {
+        generated: groupBMatches.length > 0,
+        total: groupBMatches.length,
+        completed: groupBMatches.filter((match) => match.status === MATCH_STATUSES.COMPLETED).length,
+        finalStatus: finalStatus(groupBFinal),
+      },
+    },
+  }
+}
+
+export async function getDashboardSummary(actor, query = {}) {
   const tournamentFilter = await buildAccessFilter(actor)
   const tournamentIds = await Tournament.find(tournamentFilter).distinct('_id')
 
@@ -461,6 +659,7 @@ export async function getDashboardSummary(actor) {
       upcomingMatches: [],
       recentResults: [],
       tournaments: [],
+      operations: null,
       teams: {
         totalRegistered: 0,
         recent: [],
@@ -500,6 +699,17 @@ export async function getDashboardSummary(actor) {
     loadTeamPerformance(tournamentIds),
   ])
 
+  const selectedTournamentId =
+    query.tournamentId ||
+    tournaments.find((item) => item.status === TOURNAMENT_STATUSES.ONGOING)?.id ||
+    tournaments[0]?.id ||
+    ''
+  const operations = selectedTournamentId ? await loadTournamentOperations(actor, selectedTournamentId) : null
+  const scoped = Boolean(query.tournamentId && operations)
+  const performanceRows = scoped
+    ? await loadTeamPerformance([asTournamentObjectId(selectedTournamentId)], operations.leagueTables || [])
+    : await attachLeaguePointsToPerformance(performance)
+
   return {
     kpis: {
       ...tournamentKpis,
@@ -507,14 +717,15 @@ export async function getDashboardSummary(actor) {
       totalPlayers,
       ...matchKpis,
     },
-    liveMatches,
-    upcomingMatches,
-    recentResults,
+    liveMatches: scoped ? operations.liveMatches : liveMatches,
+    upcomingMatches: scoped ? operations.upcomingMatches : upcomingMatches,
+    recentResults: scoped ? operations.recentResults : recentResults,
     tournaments,
+    operations,
     teams: {
       totalRegistered: totalTeams,
       recent: recentTeams,
-      performance,
+      performance: performanceRows,
     },
     permissions: {
       canManage: canManageTournaments(actor),

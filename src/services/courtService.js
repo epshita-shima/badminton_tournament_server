@@ -1,5 +1,8 @@
 import { Court } from '../models/Court.js'
+import { Game } from '../models/Game.js'
 import { Match } from '../models/Match.js'
+import { Series } from '../models/Series.js'
+import { Tournament } from '../models/Tournament.js'
 import { COURT_STATUSES, MATCH_STATUSES } from '../constants/statuses.js'
 import { AppError } from '../utils/AppError.js'
 import { toPublicCourt } from '../utils/sanitizeCourt.js'
@@ -12,6 +15,9 @@ import {
   validateUpdateCourtInput,
 } from '../validators/courtValidators.js'
 import { canManageTournaments } from './permissionService.js'
+import { canAccessTournament } from './tournamentService.js'
+import { USER_ROLES } from '../constants/roles.js'
+import { withSafeTransaction } from './transactionService.js'
 import { idsAreEqual } from '../utils/objectId.js'
 
 function escapeRegex(value) {
@@ -21,6 +27,35 @@ function escapeRegex(value) {
 function assertCanManageCourts(actor) {
   if (!canManageTournaments(actor)) {
     throw new AppError('You are not allowed to manage courts.', 403)
+  }
+}
+
+async function assertCanChangeCourt(actor, courtId) {
+  assertCanManageCourts(actor)
+  if (actor.role === USER_ROLES.SUPER_ADMIN) {
+    return
+  }
+
+  const [matches, series] = await Promise.all([
+    Match.find({ courtId }).select('tournamentId').lean(),
+    Series.findOne({ courtId }).select('_id').lean(),
+  ])
+
+  if (series) {
+    throw new AppError('You are not allowed to change this court.', 403)
+  }
+
+  const tournamentIds = [...new Set(matches.map((match) => String(match.tournamentId)))]
+  if (!tournamentIds.length) {
+    return
+  }
+
+  const tournaments = await Tournament.find({ _id: { $in: tournamentIds } })
+  if (
+    tournaments.length !== tournamentIds.length ||
+    tournaments.some((tournament) => !canAccessTournament(actor, tournament, { write: true }))
+  ) {
+    throw new AppError('You are not allowed to change this court.', 403)
   }
 }
 
@@ -107,8 +142,8 @@ export async function createCourt(actor, payload) {
 }
 
 export async function updateCourt(actor, courtId, payload) {
-  assertCanManageCourts(actor)
   assertValidObjectId(courtId, 'courtId')
+  await assertCanChangeCourt(actor, courtId)
 
   const court = await Court.findById(courtId)
   if (!court) {
@@ -176,7 +211,7 @@ export async function getCourtOverview(actor) {
   }
 
   const matches = await Match.find(matchFilter)
-    .populate('tournamentId', 'name status assignedAdminIds')
+    .populate('tournamentId', 'name status assignedAdminIds groups')
     .populate({ path: 'teamA', populate: { path: 'players' } })
     .populate({ path: 'teamB', populate: { path: 'players' } })
     .populate('courtId', 'name code status')
@@ -187,7 +222,12 @@ export async function getCourtOverview(actor) {
   for (const court of courts) {
     const courtMatches = matches.filter((match) => idsAreEqual(match.courtId?._id || match.courtId, court._id))
     const occupancy = occupancyForCourt(courtMatches)
-    const currentMatch = occupancy.match ? toPublicMatch(occupancy.match) : null
+    const currentMatch = occupancy.match
+      ? toPublicMatch(
+          occupancy.match,
+          await Game.find({ matchId: occupancy.match._id }).select('status winnerTeamId').lean(),
+        )
+      : null
     if (currentMatch) {
       currentMatch.liveScore = await getMatchScoreSummary(currentMatch.id)
     }
@@ -200,4 +240,45 @@ export async function getCourtOverview(actor) {
   }
 
   return items
+}
+
+const COURT_DELETE_BLOCKED_MESSAGE =
+  'This court cannot be permanently deleted because it is assigned to a scheduled, ready, live, or completed match, or it appears in historical assignment records. Existing match information was left unchanged.'
+
+async function courtHasDependentRecords(courtId, session) {
+  const [match, historicalAssignment, series] = await Promise.all([
+    Match.findOne({ courtId }).select('_id').session(session || null).lean(),
+    Match.findOne({ 'assignmentHistory.courtId': courtId }).select('_id').session(session || null).lean(),
+    Series.findOne({ courtId }).select('_id').session(session || null).lean(),
+  ])
+
+  return Boolean(match || historicalAssignment || series)
+}
+
+export async function deleteCourt(actor, courtId) {
+  assertValidObjectId(courtId, 'courtId')
+  await assertCanChangeCourt(actor, courtId)
+
+  return withSafeTransaction(async (session) => {
+    const court = await Court.findById(courtId).session(session || null)
+    if (!court) {
+      throw new AppError('Court not found.', 404)
+    }
+    if (await courtHasDependentRecords(court._id, session)) {
+      throw new AppError(COURT_DELETE_BLOCKED_MESSAGE, 409)
+    }
+
+    const deleted = await Court.findOneAndDelete({ _id: court._id }).session(session || null)
+    if (!deleted) {
+      throw new AppError('Court not found.', 404)
+    }
+    if (await courtHasDependentRecords(deleted._id, session)) {
+      if (!session) {
+        await Court.create(deleted.toObject())
+      }
+      throw new AppError(COURT_DELETE_BLOCKED_MESSAGE, 409)
+    }
+
+    return { deleted: true, courtId: String(court._id) }
+  })
 }

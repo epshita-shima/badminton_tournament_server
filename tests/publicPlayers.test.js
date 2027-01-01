@@ -276,6 +276,7 @@ describe('public player directory', { concurrency: 1 }, () => {
         teamB: String(teamB._id),
         matchDate: '2026-12-28',
         startTime: '10:00',
+        matchNumber: '001',
       },
     })
     assert.equal(createdMatch.response.status, 201, createdMatch.payload.message)
@@ -290,6 +291,7 @@ describe('public player directory', { concurrency: 1 }, () => {
         teamB: String(teamB._id),
         matchDate: '2026-12-29',
         startTime: '12:00',
+        matchNumber: '002',
       },
     })
     assert.equal(createdLiveMatch.response.status, 201, createdLiveMatch.payload.message)

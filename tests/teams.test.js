@@ -19,6 +19,7 @@ let baseUrl
 let User
 let Player
 let Team
+let Tournament
 let hashPassword
 
 async function request(path, { method = 'GET', body, token } = {}) {
@@ -57,8 +58,6 @@ function tournamentPayload(overrides = {}) {
     name: 'Registration Open',
     tournamentDate: '2027-01-15',
     venue: 'Main Hall',
-    registrationStartDate: '2026-12-01',
-    registrationEndDate: '2027-01-10',
     ...overrides,
   }
 }
@@ -102,7 +101,7 @@ before(async () => {
   process.env.MONGODB_URI = mongoServer.getUri()
 
   const { app } = await import('../src/app.js')
-  ;({ User, Player, Team } = await import('../src/models/index.js'))
+  ;({ User, Player, Team, Tournament } = await import('../src/models/index.js'))
   ;({ hashPassword } = await import('../src/utils/password.js'))
 
   await mongoose.connect(process.env.MONGODB_URI)
@@ -389,6 +388,35 @@ describe('team registration', { concurrency: 1 }, () => {
     assert.equal(payload.teams[1].players.length, 2)
   })
 
+  test('opens and closes registration by tournament status, not by stored registration dates', async () => {
+    const created = await request('/api/v1/tournaments', {
+      method: 'POST',
+      token,
+      body: tournamentPayload({ name: 'Status Window Cup' }),
+    })
+    const id = created.payload.tournament.id
+    await Tournament.updateOne(
+      { _id: id },
+      { registrationStartDate: new Date('2020-01-01'), registrationEndDate: new Date('2020-01-31') },
+    )
+
+    const open = await request('/api/v1/teams/register', {
+      method: 'POST',
+      token,
+      body: { tournamentId: id, teams: numberedTeams(2, 'WindowOpen') },
+    })
+    assert.equal(open.response.status, 201, open.payload.message)
+
+    await Tournament.updateOne({ _id: id }, { status: 'ongoing' })
+    const closed = await request('/api/v1/teams/register', {
+      method: 'POST',
+      token,
+      body: { tournamentId: id, teams: numberedTeams(2, 'WindowClosed') },
+    })
+    assert.equal(closed.response.status, 409)
+    assert.match(closed.payload.message, /already ongoing/)
+  })
+
   test('registers 4 teams in one submission', async () => {
     const created = await request('/api/v1/tournaments', {
       method: 'POST',
@@ -496,27 +524,57 @@ describe('team registration', { concurrency: 1 }, () => {
     assert.equal(await Team.countDocuments({ tournamentId: created.payload.tournament.id }), 0)
   })
 
-  test('rejects duplicate team names', async () => {
+  test('allows duplicate team names in the same tournament', async () => {
     const created = await request('/api/v1/tournaments', {
       method: 'POST',
       token,
       body: tournamentPayload({ name: 'Duplicate Name Cup' }),
     })
+    const tournamentId = created.payload.tournament.id
+    const groupA = (await request(`/api/v1/tournaments/${tournamentId}/groups`, { method: 'POST', token, body: { name: 'Group A' } })).payload.groups.find((group) => group.name === 'Group A')
+    const groupB = (await request(`/api/v1/tournaments/${tournamentId}/groups`, { method: 'POST', token, body: { name: 'Group B' } })).payload.groups.find((group) => group.name === 'Group B')
 
-    const { response, payload } = await request('/api/v1/teams/register', {
+    const first = await request('/api/v1/teams/register', {
       method: 'POST',
       token,
       body: {
-        tournamentId: created.payload.tournament.id,
+        tournamentId,
         teams: [
-          { name: 'Same Name', players: [{ name: 'N1' }, { name: 'N2' }], leaderIndex: 0 },
-          { name: 'same name', players: [{ name: 'N3' }, { name: 'N4' }], leaderIndex: 0 },
+          { name: 'Team-1', groupId: groupA.id, players: [{ name: 'GA1' }, { name: 'GA2' }], leaderIndex: 0 },
+          { name: 'Team-2', groupId: groupA.id, players: [{ name: 'GA3' }, { name: 'GA4' }], leaderIndex: 0 },
+        ],
+      },
+    })
+    const second = await request('/api/v1/teams/register', {
+      method: 'POST',
+      token,
+      body: {
+        tournamentId,
+        teams: [
+          { name: 'Team-1', groupId: groupB.id, players: [{ name: 'GB1' }, { name: 'GB2' }], leaderIndex: 0 },
+          { name: 'Team-2', groupId: groupB.id, players: [{ name: 'GB3' }, { name: 'GB4' }], leaderIndex: 0 },
+        ],
+      },
+    })
+    const third = await request('/api/v1/teams/register', {
+      method: 'POST',
+      token,
+      body: {
+        tournamentId,
+        teams: [
+          { name: 'Team-1', groupId: groupA.id, players: [{ name: 'GA5' }, { name: 'GA6' }], leaderIndex: 0 },
+          { name: 'Team-2', groupId: groupA.id, players: [{ name: 'GA7' }, { name: 'GA8' }], leaderIndex: 0 },
         ],
       },
     })
 
-    assert.equal(response.status, 400)
-    assert.match(payload.message, /unique/)
+    assert.equal(first.response.status, 201, first.payload.message)
+    assert.equal(second.response.status, 201, second.payload.message)
+    assert.equal(third.response.status, 201, third.payload.message)
+
+    const teamOnes = await Team.find({ tournamentId, name: 'Team-1' })
+    assert.equal(teamOnes.length, 3)
+    assert.equal(new Set(teamOnes.map((team) => String(team._id))).size, 3)
   })
 
   test('rejects an incomplete team submission', async () => {

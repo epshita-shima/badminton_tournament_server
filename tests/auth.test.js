@@ -216,7 +216,7 @@ describe('authorization', { concurrency: 1 }, () => {
     assert.equal(response.status, 403)
   })
 
-  test('allows scorekeepers to access unassigned matches', async () => {
+  test('allows scorekeepers to read matches but not score unassigned matches', async () => {
     const scorekeeper = await createUser({ email: 'scorekeeper@example.com', role: 'scorekeeper' })
     const other = await createUser({ email: 'other-scorekeeper@example.com', role: 'scorekeeper' })
     const assigned = await Match.create({
@@ -250,7 +250,7 @@ describe('authorization', { concurrency: 1 }, () => {
 
     assert.equal(allowed.response.status, 200)
     assert.equal(deniedRead.response.status, 200)
-    assert.equal(denied.response.status, 200)
+    assert.equal(denied.response.status, 403)
   })
 
   test('prevents tournament admins from creating a super admin', async () => {

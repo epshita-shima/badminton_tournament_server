@@ -8,10 +8,24 @@ const matchSchema = new mongoose.Schema(
       ref: 'Tournament',
       required: [true, 'tournamentId is required.'],
     },
+    // Optional: ids of a group, and its sub-group, stored on this match's tournament.
+    groupId: {
+      type: mongoose.Schema.Types.ObjectId,
+    },
+    subGroupId: {
+      type: mongoose.Schema.Types.ObjectId,
+    },
     matchNumber: {
-      type: Number,
+      type: String,
       required: [true, 'matchNumber is required.'],
-      min: [1, 'matchNumber must be at least 1.'],
+      trim: true,
+      validate: {
+        validator(value) {
+          const matchNumber = String(value ?? '').trim()
+          return Boolean(matchNumber) && /^[A-Za-z0-9 -]+$/.test(matchNumber)
+        },
+        message: 'matchNumber may contain letters, numbers, spaces, and hyphens only.',
+      },
     },
     roundName: {
       type: String,
@@ -21,6 +35,64 @@ const matchSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    stage: {
+      type: String,
+      enum: {
+        values: ['league', 'knockout'],
+        message: 'Match stage must be league or knockout.',
+      },
+    },
+    durationMinutes: {
+      type: Number,
+      min: [1, 'Match duration must be at least 1 minute.'],
+      max: [240, 'Match duration cannot exceed 240 minutes.'],
+    },
+    teamAPlaceholder: {
+      type: String,
+      trim: true,
+      maxlength: 80,
+    },
+    teamBPlaceholder: {
+      type: String,
+      trim: true,
+      maxlength: 80,
+    },
+    bracketKey: {
+      type: String,
+      trim: true,
+    },
+    fixtureKey: {
+      type: String,
+      trim: true,
+    },
+    teamASource: {
+      kind: {
+        type: String,
+        enum: ['seed', 'winner', 'loser'],
+      },
+      position: Number,
+      slotKey: String,
+      fixtureKey: String,
+    },
+    teamBSource: {
+      kind: {
+        type: String,
+        enum: ['seed', 'winner', 'loser'],
+      },
+      position: Number,
+      slotKey: String,
+      fixtureKey: String,
+    },
+    progressionConflict: {
+      type: Boolean,
+      default: false,
+    },
+    progressionConflictMessage: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: '',
+    },
     courtId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Court',
@@ -28,12 +100,10 @@ const matchSchema = new mongoose.Schema(
     teamA: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Team',
-      required: [true, 'teamA is required.'],
     },
     teamB: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Team',
-      required: [true, 'teamB is required.'],
       validate: {
         validator(value) {
           return !this.teamA || !value || String(this.teamA) !== String(value)
@@ -127,6 +197,16 @@ const matchSchema = new mongoose.Schema(
   },
 )
 
+matchSchema.pre('validate', function validateParticipants() {
+  const knockout = this.stage === 'knockout'
+  if (!this.teamA && !(knockout && this.teamAPlaceholder)) {
+    this.invalidate('teamA', 'Team-1 is required.')
+  }
+  if (!this.teamB && !(knockout && this.teamBPlaceholder)) {
+    this.invalidate('teamB', 'Team-2 is required.')
+  }
+})
+
 matchSchema.path('winnerTeamId').validate(function validateWinner(value) {
   if (!value || !this.teamA || !this.teamB) {
     return true
@@ -139,6 +219,14 @@ matchSchema.path('winnerTeamId').validate(function validateWinner(value) {
 
 matchSchema.index({ assignedScorekeeperId: 1, status: 1 }, { name: 'match_scorekeeper_status', sparse: true })
 matchSchema.index({ tournamentId: 1, matchNumber: 1 }, { unique: true, name: 'match_tournament_matchNumber_unique' })
+matchSchema.index(
+  { tournamentId: 1, bracketKey: 1, fixtureKey: 1 },
+  {
+    unique: true,
+    name: 'match_tournament_bracket_fixture_unique',
+    partialFilterExpression: { bracketKey: { $type: 'string' }, fixtureKey: { $type: 'string' } },
+  },
+)
 matchSchema.index({ tournamentId: 1, status: 1 }, { name: 'match_tournament_status' })
 matchSchema.index({ tournamentId: 1, matchDate: 1, startTime: 1 }, { name: 'match_tournament_schedule' })
 matchSchema.index(

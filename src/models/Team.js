@@ -56,6 +56,23 @@ const teamSchema = new mongoose.Schema(
       ref: 'Player',
       default: null,
     },
+    // Optional: ids of a group, and its sub-group, stored on this team's tournament.
+    groupId: {
+      type: mongoose.Schema.Types.ObjectId,
+    },
+    subGroupId: {
+      type: mongoose.Schema.Types.ObjectId,
+    },
+    // Official league identifier such as A-1 or BA-3. Separate from the MongoDB _id.
+    officialTeamId: {
+      type: String,
+      trim: true,
+      maxlength: 8,
+    },
+    previousOfficialTeamIds: {
+      type: [String],
+      default: [],
+    },
     registrationStatus: {
       type: String,
       enum: {
@@ -96,6 +113,14 @@ teamSchema.pre('validate', function validateLeader() {
 })
 
 teamSchema.index({ tournamentId: 1 }, { name: 'team_tournamentId' })
+teamSchema.index(
+  { tournamentId: 1, officialTeamId: 1 },
+  {
+    unique: true,
+    name: 'team_tournament_officialTeamId_unique',
+    partialFilterExpression: { officialTeamId: { $type: 'string' } },
+  },
+)
 teamSchema.index({ tournamentId: 1, qualificationStatus: 1 }, { name: 'team_tournament_qualification' })
 teamSchema.index({ players: 1 }, { name: 'team_players' })
 teamSchema.index(

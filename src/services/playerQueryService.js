@@ -4,7 +4,7 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-export function buildPlayerSearchFilter({ search, isActive } = {}) {
+export function buildPlayerSearchFilter({ search, isActive, includePrivate = true } = {}) {
   const filter = {}
 
   if (typeof isActive === 'boolean') {
@@ -15,9 +15,10 @@ export function buildPlayerSearchFilter({ search, isActive } = {}) {
     const term = escapeRegex(String(search).trim())
     filter.$or = [
       { name: { $regex: term, $options: 'i' } },
-      { employeeId: { $regex: term, $options: 'i' } },
-      { phone: { $regex: term, $options: 'i' } },
       { department: { $regex: term, $options: 'i' } },
+      ...(includePrivate
+        ? [{ employeeId: { $regex: term, $options: 'i' } }, { phone: { $regex: term, $options: 'i' } }]
+        : []),
     ]
   }
 

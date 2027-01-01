@@ -3,7 +3,7 @@ import { Match } from '../models/Match.js'
 import { ScoreEvent } from '../models/ScoreEvent.js'
 import { Team } from '../models/Team.js'
 import { Tournament } from '../models/Tournament.js'
-import { GAME_STATUSES, MATCH_STATUSES, MATCH_WIN_POINTS, TOURNAMENT_STATUSES } from '../constants/statuses.js'
+import { GAME_STATUSES, MATCH_STATUSES, TOURNAMENT_STATUSES } from '../constants/statuses.js'
 import { SCORE_EVENT_ACTIONS, SCORE_EVENT_TYPES } from '../constants/scoring.js'
 import { USER_ROLES } from '../constants/roles.js'
 import { AppError } from '../utils/AppError.js'
@@ -11,12 +11,14 @@ import { idsAreEqual } from '../utils/objectId.js'
 import { formatMatchCode } from '../utils/sanitizeMatch.js'
 import { formatDateOnly } from '../utils/dateOnly.js'
 import { assertValidObjectId } from '../validators/objectId.js'
-import { canManageTournaments } from './permissionService.js'
+import { canManageTournaments, isScorekeeperAssignedToMatch } from './permissionService.js'
 import { canAccessTournament } from './tournamentService.js'
 import { deriveScoreboard, getActivePointEvents } from './scoreAuditService.js'
 import { assertScoreEventIntegrity, assertScoreEventReversal } from './scoreEventValidationService.js'
 import { assertGameIntegrity } from './gameValidationService.js'
 import { ensureMatchSetSlots } from './matchSetService.js'
+import { syncGroupAKnockoutProgression } from './groupAKnockoutService.js'
+import { syncGroupBKnockoutProgression } from './groupBKnockoutService.js'
 import {
   assertPointAllowed,
   gamesNeededToWin,
@@ -26,6 +28,8 @@ import {
 } from './scoringRules.js'
 import { withSafeTransaction } from './transactionService.js'
 import { emitMatchScoreUpdate } from '../config/socket.js'
+import { pairDisplayName } from '../utils/teamDisplay.js'
+import { matchPointsForTeams } from './standingsCalculation.js'
 
 const MATCH_POPULATE = [
   { path: 'tournamentId', select: 'name status assignedAdminIds scoringConfig venue' },
@@ -57,10 +61,20 @@ function canScoreMatch(actor, match, tournament) {
   }
 
   if (actor.role === USER_ROLES.SCOREKEEPER) {
-    return true
+    return isScorekeeperAssignedToMatch(actor, match)
   }
 
   return false
+}
+
+function requireOpenTournament(tournament, { allowCompletedCorrection = false } = {}) {
+  if (tournament.status === TOURNAMENT_STATUSES.CANCELLED) {
+    throw new AppError('Scoring is closed for this tournament.', 409)
+  }
+
+  if (tournament.status === TOURNAMENT_STATUSES.COMPLETED && !allowCompletedCorrection) {
+    throw new AppError('Scoring is closed for this tournament.', 409)
+  }
 }
 
 function canViewScoreboard(actor, match, tournament) {
@@ -138,6 +152,8 @@ function publicTeam(team, playerPoints, gamesWon, currentScore, leading) {
   return {
     id: String(team?._id || team?.id || ''),
     name: team?.name || '',
+    pairName: pairDisplayName(team),
+    officialTeamId: team?.officialTeamId || null,
     leaderPlayerId: team?.leaderPlayerId ? String(team.leaderPlayerId._id || team.leaderPlayerId) : null,
     players,
     gamesWon,
@@ -306,13 +322,12 @@ async function rebuildMatchState(match, tournament, config, session) {
   }
 
   await match.save(sessionOption(session))
-}
 
-function matchPointsForTeam(match, teamId) {
-  if (match.status !== MATCH_STATUSES.COMPLETED || !match.winnerTeamId) {
-    return 0
+  if (match.bracketKey || match.stage === 'knockout') {
+    const tournamentId = match.tournamentId?._id || match.tournamentId
+    await syncGroupAKnockoutProgression(tournamentId, session)
+    await syncGroupBKnockoutProgression(tournamentId, session)
   }
-  return idsAreEqual(match.winnerTeamId, teamId) ? MATCH_WIN_POINTS : 0
 }
 
 function completedSetTotals(games) {
@@ -402,14 +417,17 @@ async function buildScoreboard(actor, matchId, { publicView = false, session } =
     throw new AppError('You are not allowed to view this match.', 403)
   }
 
-  await ensureMatchSetSlots(match._id, config.bestOf, session)
+  if (session) {
+    await ensureMatchSetSlots(match._id, config.bestOf, session)
+  }
   let { games, events } = await loadGamesAndEvents(match._id, session)
-  if (unusedSetsNeedRepair(match, games, config)) {
+  if (session && unusedSetsNeedRepair(match, games, config)) {
     await rebuildMatchState(match, tournament, config, session)
     ;({ games, events } = await loadGamesAndEvents(match._id, session))
   }
-  const teamAMatchPoints = matchPointsForTeam(match, match.teamA._id || match.teamA)
-  const teamBMatchPoints = matchPointsForTeam(match, match.teamB._id || match.teamB)
+  const matchPoints = matchPointsForTeams(match, games)
+  const teamAMatchPoints = matchPoints.teamA
+  const teamBMatchPoints = matchPoints.teamB
   const matchBoard = deriveScoreboard(events)
   const currentGame = currentGameFrom(games)
   const liveGame = games.find((game) => game.status === GAME_STATUSES.LIVE)
@@ -436,7 +454,7 @@ async function buildScoreboard(actor, matchId, { publicView = false, session } =
     publicView: Boolean(publicView),
     match: {
       id: String(match._id),
-      matchNumber: match.matchNumber,
+      matchNumber: formatMatchCode(match.matchNumber),
       matchCode: formatMatchCode(match.matchNumber),
       tournamentId: String(tournament._id),
       tournamentName: tournament.name,
@@ -470,7 +488,9 @@ async function buildScoreboard(actor, matchId, { publicView = false, session } =
             code: match.courtId.code || '',
           }
         : null,
-      assignedScorekeeper: publicScorekeeper(match.assignedScorekeeperId, { includePrivate: !publicView }),
+      assignedScorekeeper: publicScorekeeper(match.assignedScorekeeperId, {
+        includePrivate: !publicView && canManageTournaments(actor),
+      }),
     },
     scoringConfig: config,
     teamA: publicTeam(match.teamA, currentBoard.playerPoints, gamesWonA, teamAScore, teamAScore > teamBScore),
@@ -587,7 +607,11 @@ export async function startMatchScoring(actor, matchId) {
   const scoreboard = await withSafeTransaction(async (session) => {
     const { match, tournament } = await loadMatchContext(matchId, session)
     requireScoringAccess(actor, match, tournament)
+    requireOpenTournament(tournament)
     requireStartReady(match)
+    if (!match.teamA || !match.teamB) {
+      throw new AppError('Both pairs must be confirmed before scoring can start.', 409)
+    }
 
     if (match.status === MATCH_STATUSES.LIVE) {
       return buildScoreboard(actor, matchId, { session })
@@ -629,6 +653,7 @@ export async function startNextGame(actor, matchId) {
   const scoreboard = await withSafeTransaction(async (session) => {
     const { match, tournament, config } = await loadMatchContext(matchId, session)
     requireScoringAccess(actor, match, tournament)
+    requireOpenTournament(tournament)
 
     if (match.status !== MATCH_STATUSES.LIVE) {
       throw new AppError('The next game can only start while the match is live.', 409)
@@ -684,6 +709,7 @@ export async function recordPoint(actor, matchId, payload = {}) {
   const scoreboard = await withSafeTransaction(async (session) => {
     const { match, tournament, config } = await loadMatchContext(matchId, session)
     requireScoringAccess(actor, match, tournament)
+    requireOpenTournament(tournament)
 
     const existing = await findExistingClientEvent(match._id, clientEventId, session)
     if (existing) {
@@ -761,6 +787,11 @@ export async function undoLastPoint(actor, matchId, payload = {}) {
   const scoreboard = await withSafeTransaction(async (session) => {
     const { match, tournament, config } = await loadMatchContext(matchId, session)
     requireScoringAccess(actor, match, tournament)
+    requireOpenTournament(tournament)
+
+    if (match.status === MATCH_STATUSES.COMPLETED && !canManageTournaments(actor)) {
+      throw new AppError('Completed match results can only be changed by an authorized administrator.', 403)
+    }
 
     const existing = await findExistingClientEvent(match._id, clientEventId, session)
     if (existing) {
@@ -815,6 +846,7 @@ export async function correctPoint(actor, matchId, payload = {}) {
     if (!canCorrectMatch(actor, match, tournament)) {
       throw new AppError('You are not allowed to correct scoring for this match.', 403)
     }
+    requireOpenTournament(tournament, { allowCompletedCorrection: true })
 
     const existing = await findExistingClientEvent(match._id, clientEventId, session)
     if (existing) {

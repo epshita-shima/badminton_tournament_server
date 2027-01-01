@@ -2,7 +2,10 @@ import { sendSuccess } from '../utils/apiResponse.js'
 import {
   cancelMatch,
   createMatch,
+  buildMatchSchedulePdf,
+  deleteMatch,
   getMatchById,
+  getMatchSchedule,
   getNextMatchNumber,
   listEligibleTeams,
   listMatches,
@@ -15,7 +18,7 @@ import {
   listAssignableScorekeepers,
   updateMatchAssignment,
 } from '../services/matchAssignmentService.js'
-import { formatMatchCode } from '../utils/sanitizeMatch.js'
+import { formatMatchCode, formatScheduleNumber } from '../utils/sanitizeMatch.js'
 
 export async function listMatchesHandler(req, res, next) {
   try {
@@ -116,12 +119,42 @@ export async function listAssignableScorekeepersHandler(req, res, next) {
   }
 }
 
+export async function deleteMatchHandler(req, res, next) {
+  try {
+    const result = await deleteMatch(req.user, req.params.matchId)
+    return sendSuccess(res, result)
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function getMatchScheduleHandler(req, res, next) {
+  try {
+    const schedule = await getMatchSchedule(req.user, req.query)
+    return sendSuccess(res, schedule)
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function downloadMatchSchedulePdfHandler(req, res, next) {
+  try {
+    const pdf = await buildMatchSchedulePdf(req.user, req.query)
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`)
+    return res.status(200).send(pdf.buffer)
+  } catch (error) {
+    return next(error)
+  }
+}
+
 export async function getNextMatchNumberHandler(req, res, next) {
   try {
     const matchNumber = await getNextMatchNumber(req.user, req.query.tournamentId)
     return sendSuccess(res, {
       matchNumber,
       matchCode: formatMatchCode(matchNumber),
+      scheduleNumber: formatScheduleNumber(matchNumber),
     })
   } catch (error) {
     return next(error)

@@ -227,6 +227,7 @@ describe('live match scoring', { concurrency: 1 }, () => {
           teamB: String(teamB._id),
           matchDate: '2026-12-28',
           startTime: '10:00',
+          matchNumber: '001',
         },
       })
     ).payload.match
@@ -240,6 +241,7 @@ describe('live match scoring', { concurrency: 1 }, () => {
           teamB: String(teamD._id),
           matchDate: '2026-12-28',
           startTime: '11:00',
+          matchNumber: '002',
         },
       })
     ).payload.match
@@ -301,18 +303,16 @@ describe('live match scoring', { concurrency: 1 }, () => {
     assert.equal(response.status, 403)
   })
 
-  test('allows any scorekeeper to score a match without a personal assignment', async () => {
-    const { response, payload } = await scorePoint(matchOne, teamA, teamA.players[1], otherScorekeeperToken)
-    assert.equal(response.status, 200)
-    assert.equal(payload.scoreboard.teamA.currentScore, 2)
+  test('rejects a scorekeeper who is not assigned to the match', async () => {
+    const { response } = await scorePoint(matchOne, teamA, teamA.players[1], otherScorekeeperToken)
+    assert.equal(response.status, 403)
 
     const undone = await request(`/api/v1/matches/${matchOne.id}/scoring/undo`, {
       method: 'POST',
-      token,
+      token: otherScorekeeperToken,
       body: { clientEventId: 'undo-other-scorekeeper' },
     })
-    assert.equal(undone.response.status, 200)
-    assert.equal(undone.payload.scoreboard.teamA.currentScore, 1)
+    assert.equal(undone.response.status, 403)
   })
 
   test('protects against duplicate scoring retries', async () => {
@@ -567,6 +567,7 @@ describe('live match scoring', { concurrency: 1 }, () => {
         teamB: String(teamF._id),
         matchDate: '2026-12-28',
         startTime: '12:15',
+        matchNumber: '003',
       },
     })
     assert.equal(created.response.status, 201)
@@ -625,7 +626,7 @@ describe('live match scoring', { concurrency: 1 }, () => {
     assert.equal(adminPoint.response.status, 200)
 
     const scorekeeperPoint = await scorePoint(created.payload.match, teamF, teamF.players[1], scorekeeperToken)
-    assert.equal(scorekeeperPoint.response.status, 200)
+    assert.equal(scorekeeperPoint.response.status, 403)
 
     const viewerPoint = await scorePoint(created.payload.match, teamE, teamE.players[0], viewerToken)
     assert.equal(viewerPoint.response.status, 403)

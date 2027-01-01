@@ -1,5 +1,6 @@
 import { USER_ROLE_VALUES } from '../constants/roles.js'
 import { AppError } from '../utils/AppError.js'
+import { isValidObjectId } from '../utils/objectId.js'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -51,8 +52,29 @@ export function validateCreateUserInput(payload = {}) {
     role,
     employeeId: payload.employeeId,
     profileImage: payload.profileImage,
-    authorizedTournamentIds: payload.authorizedTournamentIds,
+    authorizedTournamentIds: validateAuthorizedTournamentIds(payload.authorizedTournamentIds),
   }
+}
+
+export function validateAuthorizedTournamentIds(value) {
+  if (value === undefined) {
+    return undefined
+  }
+
+  if (!Array.isArray(value)) {
+    throw new AppError('Tournament access must be a list of tournament IDs.', 400)
+  }
+
+  const ids = value.map((id) => String(id))
+  if (ids.some((id) => !isValidObjectId(id))) {
+    throw new AppError('Tournament access contains an invalid tournament ID.', 400)
+  }
+
+  if (new Set(ids).size !== ids.length) {
+    throw new AppError('Duplicate tournament access is not allowed.', 400)
+  }
+
+  return ids
 }
 
 export function validateUpdateUserInput(payload = {}) {
@@ -83,7 +105,7 @@ export function validateUpdateUserInput(payload = {}) {
   }
 
   if (payload.authorizedTournamentIds !== undefined) {
-    updates.authorizedTournamentIds = payload.authorizedTournamentIds
+    updates.authorizedTournamentIds = validateAuthorizedTournamentIds(payload.authorizedTournamentIds)
   }
 
   if (Object.keys(updates).length === 0) {

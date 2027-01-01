@@ -89,7 +89,7 @@ export function toPublicSeries(series, matches = []) {
       const teamBMatchPoints = completed && idsAreEqual(match.winnerTeamId, teamBId) ? MATCH_WIN_POINTS : 0
       return {
         id: String(match._id || match.id),
-        matchNumber: match.matchNumber,
+        matchNumber: formatMatchCode(match.matchNumber),
         matchCode: formatMatchCode(match.matchNumber),
         seriesMatchNumber: match.seriesMatchNumber,
         status: match.status,

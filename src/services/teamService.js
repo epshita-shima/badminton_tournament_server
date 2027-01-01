@@ -3,6 +3,7 @@ import { Match } from '../models/Match.js'
 import { Player } from '../models/Player.js'
 import { QualificationEvent } from '../models/QualificationEvent.js'
 import { ScoreEvent } from '../models/ScoreEvent.js'
+import { Series } from '../models/Series.js'
 import { Team } from '../models/Team.js'
 import { Tournament } from '../models/Tournament.js'
 import { TEAM_QUALIFICATION_STATUSES, TEAM_REGISTRATION_STATUSES } from '../constants/statuses.js'
@@ -11,10 +12,22 @@ import { idsAreEqual } from '../utils/objectId.js'
 import { toPublicTeam } from '../utils/sanitizeTeam.js'
 import { assertValidObjectId } from '../validators/objectId.js'
 import { validateRegisterPairInput, validateUpdateTeamInput } from '../validators/teamValidators.js'
-import { canManageTournaments } from './permissionService.js'
+import { canManageTournaments, canViewStaffPlayerDetails } from './permissionService.js'
 import { createPlayerRecord } from './playerService.js'
 import { getRegistrationClosedReason, isTournamentRegistrationOpen } from './registrationWindow.js'
 import { assertTeamRegistrationIntegrity } from './teamValidationService.js'
+import { officialLeagueSlot, sameLeagueSlot } from '../constants/leagueStructure.js'
+import {
+  assignOfficialTeamIds,
+  officialIdChange,
+  retireOfficialTeamId,
+} from './officialTeamIdService.js'
+import {
+  lockTournamentGroups,
+  resolveTeamGroup,
+  resolveTeamGroupChange,
+  saveWithGroup,
+} from './tournamentGroupService.js'
 import { canAccessTournament } from './tournamentService.js'
 import { withSafeTransaction } from './transactionService.js'
 
@@ -40,12 +53,12 @@ async function loadTournamentForActor(actor, tournamentId, { write = false } = {
   return tournament
 }
 
-async function serializeTeam(team) {
+async function serializeTeam(team, actor) {
   const populated = await Team.findById(team._id)
-    .populate('tournamentId', 'name status')
+    .populate('tournamentId', 'name status groups')
     .populate('players')
     .populate('createdBy', 'name')
-  return toPublicTeam(populated)
+  return toPublicTeam(populated, { includePrivatePlayers: canViewStaffPlayerDetails(actor) })
 }
 
 async function resolvePlayerSlot(slot, session, createdPlayerIds) {
@@ -71,8 +84,12 @@ function assertDistinctPlayers(playerIds) {
   }
 }
 
-function teamSignature(name, playerIds) {
-  return `${name}::${playerIds.map((id) => String(id)).sort().join(',')}`
+function rosterKey(players) {
+  return players.map((id) => String(id)).sort().join(',')
+}
+
+function teamSignature({ name, players, groupId, subGroupId }) {
+  return [name, rosterKey(players), groupId || '', subGroupId || ''].join('::')
 }
 
 function resolveLeaderPlayerId(team, players, label = 'Team') {
@@ -96,34 +113,32 @@ function resolveLeaderPlayerId(team, players, label = 'Team') {
 }
 
 async function findExistingTeams(tournamentId, requestedTeams, session) {
-  const names = requestedTeams.map((team) => team.name)
+  const playerIds = requestedTeams.flatMap((team) => team.players)
   const existing = await Team.find({
     tournamentId,
     registrationStatus: TEAM_REGISTRATION_STATUSES.REGISTERED,
-    name: { $in: names },
+    players: { $in: playerIds },
   }).session(session || null)
 
-  if (existing.length !== requestedTeams.length) {
-    return null
-  }
-
-  const existingByName = new Map(existing.map((team) => [team.name, team]))
+  const existingByRoster = new Map(existing.map((team) => [rosterKey(team.players), team]))
   const matched = []
+  const matchedIds = new Set()
 
   for (const requested of requestedTeams) {
-    const current = existingByName.get(requested.name)
-    if (!current) {
+    const current = existingByRoster.get(rosterKey(requested.players))
+    if (!current || matchedIds.has(String(current._id))) {
       return null
     }
 
-    if (teamSignature(current.name, current.players) !== teamSignature(requested.name, requested.players)) {
+    if (teamSignature(current) !== teamSignature(requested)) {
       return null
     }
 
+    matchedIds.add(String(current._id))
     matched.push(current)
   }
 
-  return matched
+  return matched.length === requestedTeams.length ? matched : null
 }
 
 export async function registerTeamPair(actor, payload) {
@@ -146,8 +161,13 @@ export async function registerTeamPair(actor, payload) {
       createdPlayerIds.length = 0
       createdTeamIds.length = 0
 
+      const groupTournament = input.teams.some((team) => team.groupAssignment?.groupId)
+        ? await lockTournamentGroups(tournament._id, session)
+        : tournament
+
       const resolvedTeams = []
       for (const team of input.teams) {
+        const group = team.groupAssignment ? resolveTeamGroup(groupTournament, team.groupAssignment) : {}
         const players = []
         for (const slot of team.players) {
           players.push(await resolvePlayerSlot(slot, session, createdPlayerIds))
@@ -156,6 +176,7 @@ export async function registerTeamPair(actor, payload) {
           name: team.name,
           players,
           leaderPlayerId: resolveLeaderPlayerId(team, players, team.name),
+          ...(group.groupId ? group : {}),
         })
       }
 
@@ -167,23 +188,13 @@ export async function registerTeamPair(actor, payload) {
         resolvedTeams.map((team) => ({
           name: team.name,
           players: team.players.map((player) => player._id),
+          groupId: team.groupId,
+          subGroupId: team.subGroupId,
         })),
         session,
       )
       if (existingTeams) {
         return existingTeams
-      }
-
-      const existingNamedTeams = await Team.find({
-        tournamentId: tournament._id,
-        registrationStatus: TEAM_REGISTRATION_STATUSES.REGISTERED,
-      })
-        .select('name')
-        .session(session || null)
-
-      const existingNames = new Set(existingNamedTeams.map((team) => team.name.toLowerCase()))
-      if (input.teams.some((team) => existingNames.has(team.name.toLowerCase()))) {
-        throw new AppError('A team with this name is already registered in the tournament.', 409)
       }
 
       for (const team of resolvedTeams) {
@@ -194,12 +205,21 @@ export async function registerTeamPair(actor, payload) {
         })
       }
 
+      const officialTeamIds = await assignOfficialTeamIds(
+        groupTournament,
+        resolvedTeams.map((team) => ({ groupId: team.groupId, subGroupId: team.subGroupId })),
+        { session },
+      )
+
       const createdTeams = await Team.create(
-        resolvedTeams.map((team) => ({
+        resolvedTeams.map((team, index) => ({
           tournamentId: tournament._id,
           name: team.name,
           players: team.players.map((player) => player._id),
           leaderPlayerId: team.leaderPlayerId,
+          groupId: team.groupId,
+          subGroupId: team.subGroupId,
+          ...(officialTeamIds[index] ? { officialTeamId: officialTeamIds[index] } : {}),
           createdBy: actor._id,
         })),
         sessionOption(session),
@@ -211,7 +231,7 @@ export async function registerTeamPair(actor, payload) {
 
     const teams = []
     for (const team of result) {
-      teams.push(await serializeTeam(team))
+      teams.push(await serializeTeam(team, actor))
     }
 
     return {
@@ -253,7 +273,7 @@ export async function listTeams(actor, query = {}) {
 
   const [items, total] = await Promise.all([
     Team.find(filter)
-      .populate('tournamentId', 'name status')
+      .populate('tournamentId', 'name status groups')
       .populate('players')
       .populate('createdBy', 'name')
       .sort({ createdAt: -1 })
@@ -266,7 +286,7 @@ export async function listTeams(actor, query = {}) {
   for (const team of items) {
     const tournament = team.tournamentId
     if (tournament && canAccessTournament(actor, tournament)) {
-      visible.push(toPublicTeam(team))
+      visible.push(toPublicTeam(team, { includePrivatePlayers: canViewStaffPlayerDetails(actor) }))
     }
   }
 
@@ -284,7 +304,7 @@ export async function listTeams(actor, query = {}) {
 export async function getTeamById(actor, teamId) {
   assertValidObjectId(teamId, 'teamId')
   const team = await Team.findById(teamId)
-    .populate('tournamentId', 'name status')
+    .populate('tournamentId', 'name status groups')
     .populate('players')
     .populate('createdBy', 'name')
 
@@ -296,7 +316,7 @@ export async function getTeamById(actor, teamId) {
     throw new AppError('You are not allowed to access this team.', 403)
   }
 
-  return toPublicTeam(team)
+  return toPublicTeam(team, { includePrivatePlayers: canViewStaffPlayerDetails(actor) })
 }
 
 export async function updateTeam(actor, teamId, payload) {
@@ -316,17 +336,17 @@ export async function updateTeam(actor, teamId, payload) {
   }
 
   const updates = validateUpdateTeamInput(payload)
+  const groupChange = updates.groupAssignment && {
+    teamId: team._id,
+    current: { groupId: team.groupId, subGroupId: team.subGroupId },
+    assignment: updates.groupAssignment,
+  }
+  if (groupChange) {
+    // Checked before any new player is created, and again while the groups are locked below.
+    await resolveTeamGroupChange(tournament, groupChange)
+  }
 
   if (updates.name && updates.name !== team.name) {
-    const duplicate = await Team.findOne({
-      tournamentId: team.tournamentId,
-      registrationStatus: TEAM_REGISTRATION_STATUSES.REGISTERED,
-      name: updates.name,
-      _id: { $ne: team._id },
-    })
-    if (duplicate) {
-      throw new AppError('A team with this name is already registered in the tournament.', 409)
-    }
     team.name = updates.name
   }
 
@@ -365,7 +385,31 @@ export async function updateTeam(actor, teamId, payload) {
     team.registrationStatus = updates.registrationStatus
   }
 
-  await team.save()
+  if (groupChange) {
+    await saveWithGroup(team, async (locked, session) => {
+      const next = await resolveTeamGroupChange(locked, groupChange, session)
+      const currentSlot = officialLeagueSlot(locked, { groupId: team.groupId, subGroupId: team.subGroupId })
+      const nextSlot = officialLeagueSlot(locked, next)
+      if (sameLeagueSlot(currentSlot, nextSlot)) {
+        return next
+      }
+
+      const [officialTeamId] = nextSlot
+        ? await assignOfficialTeamIds(locked, [next], { excludeTeamId: team._id, session })
+        : [null]
+      const change = officialIdChange(team, officialTeamId)
+      if (change.retiredOfficialTeamId) {
+        await retireOfficialTeamId(team.tournamentId, change.retiredOfficialTeamId, session)
+      }
+      return {
+        ...next,
+        officialTeamId: change.officialTeamId || null,
+        previousOfficialTeamIds: change.previousOfficialTeamIds,
+      }
+    })
+  } else {
+    await team.save()
+  }
   return getTeamById(actor, team._id)
 }
 
@@ -374,7 +418,7 @@ const TEAM_DELETE_BLOCKED_MESSAGE =
 
 async function teamHasHistoricalRecords(team, session) {
   const teamId = team._id
-  const [match, game, scoreEvent, qualificationEvent] = await Promise.all([
+  const [match, game, scoreEvent, qualificationEvent, series] = await Promise.all([
     Match.findOne({
       $or: [{ teamA: teamId }, { teamB: teamId }, { winnerTeamId: teamId }],
     })
@@ -384,6 +428,7 @@ async function teamHasHistoricalRecords(team, session) {
     Game.findOne({ winnerTeamId: teamId }).select('_id').session(session || null).lean(),
     ScoreEvent.findOne({ teamId }).select('_id').session(session || null).lean(),
     QualificationEvent.findOne({ teamId }).select('_id').session(session || null).lean(),
+    Series.findOne({ $or: [{ teamA: teamId }, { teamB: teamId }] }).select('_id').session(session || null).lean(),
   ])
 
   const progressedQualification =
@@ -391,7 +436,9 @@ async function teamHasHistoricalRecords(team, session) {
   const inactiveRegistration =
     team.registrationStatus && team.registrationStatus !== TEAM_REGISTRATION_STATUSES.REGISTERED
 
-  return Boolean(match || game || scoreEvent || qualificationEvent || progressedQualification || inactiveRegistration)
+  return Boolean(
+    match || game || scoreEvent || qualificationEvent || series || progressedQualification || inactiveRegistration,
+  )
 }
 
 export async function deleteTeam(actor, teamId) {
@@ -430,6 +477,10 @@ export async function deleteTeam(actor, teamId) {
         await Team.create(deleted.toObject())
       }
       throw new AppError(TEAM_DELETE_BLOCKED_MESSAGE, 409)
+    }
+
+    if (deleted.officialTeamId) {
+      await retireOfficialTeamId(deleted.tournamentId, deleted.officialTeamId, session)
     }
 
     return { deleted: true, teamId: String(team._id) }

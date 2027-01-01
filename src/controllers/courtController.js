@@ -1,6 +1,7 @@
 import { sendSuccess } from '../utils/apiResponse.js'
 import {
   createCourt,
+  deleteCourt,
   getCourtById,
   getCourtOverview,
   listCourts,
@@ -48,6 +49,15 @@ export async function updateCourtHandler(req, res, next) {
   try {
     const court = await updateCourt(req.user, req.params.courtId, req.body)
     return sendSuccess(res, { court })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function deleteCourtHandler(req, res, next) {
+  try {
+    const result = await deleteCourt(req.user, req.params.courtId)
+    return sendSuccess(res, result)
   } catch (error) {
     return next(error)
   }

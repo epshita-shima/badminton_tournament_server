@@ -152,6 +152,7 @@ describe('automatic third-set award and points table', { concurrency: 1 }, () =>
           teamB: String(away._id),
           matchDate: '2026-12-28',
           startTime,
+          matchNumber: String(startTime).replace(':', ''),
         },
       })
     ).payload.match
@@ -257,7 +258,8 @@ describe('automatic third-set award and points table', { concurrency: 1 }, () =>
     assert.equal(finished.payload.scoreboard.match.status, 'completed')
     assert.equal(finished.payload.scoreboard.games[2].autoAwarded, false)
     assert.equal(finished.payload.scoreboard.games[2].teamBScore, 15)
-    assert.equal(finished.payload.scoreboard.match.teamBMatchPoints, 3)
+    assert.equal(finished.payload.scoreboard.match.teamAMatchPoints, 1)
+    assert.equal(finished.payload.scoreboard.match.teamBMatchPoints, 2)
   })
 
   test('undo removes the automatic award and restores a playable match', async () => {
@@ -343,76 +345,25 @@ describe('automatic third-set award and points table', { concurrency: 1 }, () =>
     )
   })
 
-  test('ranks the points table with the backend tie-break order', async () => {
+  test('ranks the points table by tournament points and then extra', async () => {
     const rows = [
-      {
-        teamName: 'Zulu',
-        tournamentPoints: 3,
-        matchesWon: 1,
-        setsWon: 2,
-        extra: 4,
-        totalScore: 40,
-        totalPointsScored: 40,
-        totalPointsConceded: 36,
-      },
-      {
-        teamName: 'Alpha',
-        tournamentPoints: 6,
-        matchesWon: 2,
-        setsWon: 4,
-        extra: 1,
-        totalScore: 50,
-        totalPointsScored: 50,
-        totalPointsConceded: 49,
-      },
-      {
-        teamName: 'Bravo',
-        tournamentPoints: 3,
-        matchesWon: 1,
-        setsWon: 3,
-        extra: 1,
-        totalScore: 30,
-        totalPointsScored: 30,
-        totalPointsConceded: 29,
-      },
-      {
-        teamName: 'Charlie',
-        tournamentPoints: 3,
-        matchesWon: 1,
-        setsWon: 3,
-        extra: 8,
-        totalScore: 20,
-        totalPointsScored: 20,
-        totalPointsConceded: 12,
-      },
-      {
-        teamName: 'Delta',
-        tournamentPoints: 3,
-        matchesWon: 1,
-        setsWon: 3,
-        extra: 8,
-        totalScore: 28,
-        totalPointsScored: 28,
-        totalPointsConceded: 20,
-      },
-      {
-        teamName: 'Echo',
-        tournamentPoints: 3,
-        matchesWon: 1,
-        setsWon: 3,
-        extra: 8,
-        totalScore: 28,
-        totalPointsScored: 28,
-        totalPointsConceded: 20,
-      },
+      { teamName: 'Zulu', tournamentPoints: 3, matchesWon: 9, setsWon: 9, extra: 4, totalScore: 40 },
+      { teamName: 'Alpha', tournamentPoints: 6, matchesWon: 1, setsWon: 1, extra: 1, totalScore: 10 },
+      { teamName: 'Bravo', tournamentPoints: 3, matchesWon: 1, setsWon: 1, extra: 1, totalScore: 90 },
+      { teamName: 'Charlie', tournamentPoints: 3, matchesWon: 0, setsWon: 0, extra: 8, totalScore: 20 },
+      { teamName: 'Delta', tournamentPoints: 3, matchesWon: 4, setsWon: 4, extra: 8, totalScore: 28 },
+      { teamName: 'Echo', tournamentPoints: 3, matchesWon: 2, setsWon: 2, extra: 8, totalScore: 5 },
     ]
 
-    const ranked = [...rows].sort(compareStandings).map((row) => row.teamName)
-    assert.deepEqual(ranked, ['Alpha', 'Delta', 'Echo', 'Charlie', 'Bravo', 'Zulu'])
+    const ranked = [...rows].sort(compareStandings)
+    assert.deepEqual(
+      ranked.map((row) => row.teamName),
+      ['Alpha', 'Charlie', 'Delta', 'Echo', 'Zulu', 'Bravo'],
+    )
+    assert.equal(compareStandings(ranked[1], ranked[2]), 0)
+    assert.equal(compareStandings(ranked[2], ranked[3]), 0)
 
     const standings = await request(`/api/v1/tournaments/${tournamentId}/standings`, { token })
-    const positions = standings.payload.standings.map((row) => row.position)
-    assert.deepEqual(positions, standings.payload.standings.map((_, index) => index + 1))
     for (let index = 1; index < standings.payload.standings.length; index += 1) {
       assert.ok(compareStandings(standings.payload.standings[index - 1], standings.payload.standings[index]) <= 0)
     }

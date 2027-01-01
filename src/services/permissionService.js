@@ -10,6 +10,23 @@ export function canManageUsers(user) {
   return roleHasPermission(user?.role, PERMISSIONS.USER_MANAGE)
 }
 
+export function canManageTournamentAccess(user) {
+  return user?.role === USER_ROLES.SUPER_ADMIN
+}
+
+export function canViewStaffPlayerDetails(user) {
+  return isAdministrator(user)
+}
+
+export function isScorekeeperAssignedToMatch(user, match) {
+  if (!user || !match?.assignedScorekeeperId) {
+    return false
+  }
+
+  const assignedId = match.assignedScorekeeperId._id || match.assignedScorekeeperId
+  return idsAreEqual(assignedId, user._id || user.id)
+}
+
 export function canAssignRole(actor, nextRole, currentRole = undefined) {
   if (!actor || !nextRole) {
     return false
@@ -69,7 +86,7 @@ export function canAccessMatch(user, match, { write = false } = {}) {
   }
 
   if (user.role === USER_ROLES.SCOREKEEPER) {
-    return true
+    return write ? isScorekeeperAssignedToMatch(user, match) : true
   }
 
   if (user.role === USER_ROLES.VIEWER) {

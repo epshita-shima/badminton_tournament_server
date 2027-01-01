@@ -3,6 +3,7 @@ import { parseTournamentRequest } from '../utils/parseTournamentRequest.js'
 import { removeUploadedFile } from '../utils/tournamentBanner.js'
 import {
   createTournament,
+  deleteTournament,
   getTournamentAdmins,
   getTournamentById,
   listTournaments,
@@ -76,6 +77,15 @@ export async function updateTournamentAdminsHandler(req, res, next) {
   try {
     const tournament = await updateTournamentAdmins(req.user, req.params.id, req.body)
     return sendSuccess(res, { tournament })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function deleteTournamentHandler(req, res, next) {
+  try {
+    const result = await deleteTournament(req.user, req.params.id)
+    return sendSuccess(res, result)
   } catch (error) {
     return next(error)
   }

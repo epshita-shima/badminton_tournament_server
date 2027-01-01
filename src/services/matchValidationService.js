@@ -5,6 +5,10 @@ import { MATCH_STATUSES, TEAM_REGISTRATION_STATUSES } from '../constants/statuse
 import { AppError } from '../utils/AppError.js'
 import { idsAreEqual } from '../utils/objectId.js'
 import { assertValidObjectId } from '../validators/objectId.js'
+import {
+  assertScheduleConflicts,
+  matchDurationMinutes,
+} from './scheduleValidationService.js'
 
 const ACTIVE_MATCH_STATUSES = [MATCH_STATUSES.SCHEDULED, MATCH_STATUSES.READY, MATCH_STATUSES.LIVE]
 
@@ -40,6 +44,7 @@ export async function assertMatchIntegrity({
   excludeSeriesId,
   matchDate,
   startTime,
+  durationMinutes,
 }) {
   assertValidObjectId(tournamentId, 'tournamentId')
   assertValidObjectId(teamA, 'teamA')
@@ -75,19 +80,16 @@ export async function assertMatchIntegrity({
   }
 
   if (matchDate && startTime) {
-    const conflict = await Match.findOne({
-      tournamentId,
+    await assertScheduleConflicts({
+      tournament,
       matchDate,
       startTime,
-      status: { $in: ACTIVE_MATCH_STATUSES },
-      $or: [{ teamA: { $in: [teamA, teamB] } }, { teamB: { $in: [teamA, teamB] } }],
-      ...(excludeMatchId ? { _id: { $ne: excludeMatchId } } : {}),
-      ...(excludeSeriesId ? { seriesId: { $ne: excludeSeriesId } } : {}),
-    }).lean()
-
-    if (conflict) {
-      throw new AppError('A team is already assigned to another active match at this date and start time.', 409)
-    }
+      durationMinutes: durationMinutes || matchDurationMinutes({}, tournament),
+      teamA,
+      teamB,
+      excludeMatchId,
+      excludeSeriesId,
+    })
   }
 
   return { tournament, teams }
@@ -97,6 +99,8 @@ export async function assertCourtScheduleAvailable({
   courtId,
   matchDate,
   startTime,
+  durationMinutes,
+  tournamentId,
   excludeMatchId,
   excludeSeriesId,
 }) {
@@ -104,16 +108,22 @@ export async function assertCourtScheduleAvailable({
     return
   }
 
-  const conflict = await Match.findOne({
-    courtId,
+  const existing = excludeMatchId ? await Match.findById(excludeMatchId).select('tournamentId teamA teamB durationMinutes').lean() : null
+  const resolvedTournamentId = tournamentId || existing?.tournamentId
+  const tournament = resolvedTournamentId ? await Tournament.findById(resolvedTournamentId).lean() : null
+  if (!tournament) {
+    throw new AppError('Tournament not found.', 404)
+  }
+
+  await assertScheduleConflicts({
+    tournament,
     matchDate,
     startTime,
-    status: { $in: ACTIVE_MATCH_STATUSES },
-    ...(excludeMatchId ? { _id: { $ne: excludeMatchId } } : {}),
-    ...(excludeSeriesId ? { seriesId: { $ne: excludeSeriesId } } : {}),
-  }).lean()
-
-  if (conflict) {
-    throw new AppError('This court already has a match scheduled at the same date and start time.', 409)
-  }
+    durationMinutes: durationMinutes || existing?.durationMinutes || matchDurationMinutes({}, tournament),
+    courtId,
+    teamA: existing?.teamA,
+    teamB: existing?.teamB,
+    excludeMatchId,
+    excludeSeriesId,
+  })
 }

@@ -205,6 +205,7 @@ describe('court management and match assignment', { concurrency: 1 }, () => {
         teamB: String(teamB._id),
         matchDate: '2026-12-28',
         startTime: '10:00',
+        matchNumber: '001',
       },
     })
     matchOne = created.payload.match
@@ -234,6 +235,7 @@ describe('court management and match assignment', { concurrency: 1 }, () => {
         teamB: String(teamD._id),
         matchDate: '2026-12-28',
         startTime: '10:00',
+        matchNumber: '002',
       },
     })
     matchTwo = created.payload.match
@@ -272,7 +274,7 @@ describe('court management and match assignment', { concurrency: 1 }, () => {
       body: { courtId: courtOne.id },
     })
     assert.equal(assigned.response.status, 409)
-    assert.match(assigned.payload.message, /same date and start time/)
+    assert.match(assigned.payload.message, /overlaps this time/)
   })
 
   test('assigns a valid scorekeeper', async () => {
@@ -354,6 +356,7 @@ describe('court management and match assignment', { concurrency: 1 }, () => {
         teamB: String(teamC._id),
         matchDate: '2026-12-29',
         startTime: '09:00',
+        matchNumber: '003',
       },
     })
 

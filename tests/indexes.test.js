@@ -26,6 +26,10 @@ describe('required indexes', () => {
       true,
     )
     assert.equal(hasIndex(indexes.Match, { tournamentId: 1, matchNumber: 1 }, { unique: true }), true)
+    assert.equal(
+      hasIndex(indexes.Match, { tournamentId: 1, bracketKey: 1, fixtureKey: 1 }, { unique: true }),
+      true,
+    )
     assert.equal(hasIndex(indexes.Match, { tournamentId: 1, status: 1 }), true)
     assert.equal(hasIndex(indexes.Match, { courtId: 1, status: 1 }, { sparse: true }), true)
     assert.equal(hasIndex(indexes.Series, { tournamentId: 1, seriesNumber: 1 }, { unique: true }), true)

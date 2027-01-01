@@ -1,11 +1,18 @@
-import { MATCH_STATUSES, MATCH_WIN_POINTS } from '../constants/statuses.js'
-import { formatDateOnly } from './dateOnly.js'
+import { formatDateOnly, weekdayInDhaka } from './dateOnly.js'
+import { publicGroupFields } from './groupDisplay.js'
 import { toPublicTeam } from './sanitizeTeam.js'
 import { toPublicCourt } from './sanitizeCourt.js'
-import { idsAreEqual } from './objectId.js'
+import { matchPointsForTeams, matchTournamentPointsDisplay } from '../services/standingsCalculation.js'
+import { MATCH_STATUSES } from '../constants/statuses.js'
+import { competitionKey, competitionLabel } from './competitionLabel.js'
+import { displayMatchNumber } from './matchNumber.js'
 
 export function formatMatchCode(matchNumber) {
-  return `MNR-${String(matchNumber).padStart(3, '0')}`
+  return displayMatchNumber(matchNumber)
+}
+
+export function formatScheduleNumber(matchNumber) {
+  return displayMatchNumber(matchNumber)
 }
 
 function publicTeam(team) {
@@ -37,23 +44,26 @@ function publicScorekeeper(user) {
     return null
   }
 
-  if (typeof user === 'object' && (user.name || user.email)) {
+  if (typeof user === 'object' && (user.name || user.email || user.role)) {
     return {
       id: String(user._id || user.id),
       name: user.name || '',
-      email: user.email || '',
       role: user.role || '',
-      employeeId: user.employeeId || null,
     }
   }
 
   return { id: String(user._id || user) }
 }
 
-export function toPublicMatch(match) {
+export function toPublicMatch(match, games) {
   if (!match) {
     return null
   }
+
+  const points = Array.isArray(games) ? matchPointsForTeams(match, games) : { teamA: 0, teamB: 0 }
+  const displayedPoints = Array.isArray(games)
+    ? matchTournamentPointsDisplay(match, games)
+    : matchTournamentPointsDisplay(match, [])
 
   const tournament = match.tournamentId && typeof match.tournamentId === 'object' ? match.tournamentId : null
   const court = publicCourt(match.courtId)
@@ -63,12 +73,28 @@ export function toPublicMatch(match) {
     id: String(match._id || match.id),
     tournamentId: String(tournament?._id || match.tournamentId),
     tournamentName: tournament?.name || '',
-    matchNumber: match.matchNumber,
+    ...publicGroupFields(match, tournament),
+    matchNumber: displayMatchNumber(match.matchNumber),
     matchCode: formatMatchCode(match.matchNumber),
+    scheduleNumber: formatScheduleNumber(match.matchNumber),
+    stage: match.stage || '',
+    competition: competitionKey(match),
+    competitionLabel: competitionLabel(match),
+    roundName: match.roundName || '',
+    durationMinutes: match.durationMinutes || null,
     teamA: publicTeam(match.teamA),
     teamB: publicTeam(match.teamB),
+    teamAPlaceholder: match.teamAPlaceholder || '',
+    teamBPlaceholder: match.teamBPlaceholder || '',
+    bracketKey: match.bracketKey || '',
+    fixtureKey: match.fixtureKey || '',
+    teamASource: match.teamASource || null,
+    teamBSource: match.teamBSource || null,
+    progressionConflict: Boolean(match.progressionConflict),
+    progressionConflictMessage: match.progressionConflictMessage || '',
     status: match.status,
     matchDate: formatDateOnly(match.matchDate) || formatDateOnly(match.scheduledAt),
+    day: weekdayInDhaka(match.matchDate || match.scheduledAt),
     startTime: match.startTime || '',
     notes: match.notes || '',
     scheduledAt: match.scheduledAt || null,
@@ -88,24 +114,18 @@ export function toPublicMatch(match) {
       teamA: match.teamATotalPoints || 0,
       teamB: match.teamBTotalPoints || 0,
     },
-    teamAMatchPoints:
-      match.status === MATCH_STATUSES.COMPLETED && idsAreEqual(match.winnerTeamId, match.teamA?._id || match.teamA)
-        ? MATCH_WIN_POINTS
-        : 0,
-    teamBMatchPoints:
-      match.status === MATCH_STATUSES.COMPLETED && idsAreEqual(match.winnerTeamId, match.teamB?._id || match.teamB)
-        ? MATCH_WIN_POINTS
-        : 0,
+    teamAMatchPoints: points.teamA,
+    teamBMatchPoints: points.teamB,
     matchPoints: {
-      teamA:
-        match.status === MATCH_STATUSES.COMPLETED && idsAreEqual(match.winnerTeamId, match.teamA?._id || match.teamA)
-          ? MATCH_WIN_POINTS
-          : 0,
-      teamB:
-        match.status === MATCH_STATUSES.COMPLETED && idsAreEqual(match.winnerTeamId, match.teamB?._id || match.teamB)
-          ? MATCH_WIN_POINTS
-          : 0,
+      teamA: points.teamA,
+      teamB: points.teamB,
     },
+    teamATournamentPoints: displayedPoints.teamA,
+    teamBTournamentPoints: displayedPoints.teamB,
+    tournamentPointsFinal: displayedPoints.final,
+    tournamentPointsStatus: displayedPoints.status,
+    tournamentPointsLabel: displayedPoints.label,
+    matchCompleted: match.status === MATCH_STATUSES.COMPLETED,
     assignmentHistory: (match.assignmentHistory || []).map((entry) => {
       const historyCourt = publicCourt(entry.courtId)
       const historyScorekeeper = publicScorekeeper(entry.assignedScorekeeperId)

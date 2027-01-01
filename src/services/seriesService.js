@@ -19,6 +19,8 @@ import { USER_ROLES } from '../constants/roles.js'
 import { AppError } from '../utils/AppError.js'
 import { idsAreEqual } from '../utils/objectId.js'
 import { toPublicSeries } from '../utils/sanitizeSeries.js'
+import { nextNumericMatchNumber } from '../utils/matchNumber.js'
+import { formatMatchCode } from '../utils/sanitizeMatch.js'
 import { assertValidObjectId } from '../validators/objectId.js'
 import { validateCreateSeriesInput, validateSeriesAssignmentInput } from '../validators/seriesValidators.js'
 import { canManageTournaments } from './permissionService.js'
@@ -74,12 +76,12 @@ async function nextSeriesNumber(tournamentId, session) {
   return (latest?.seriesNumber || 0) + 1
 }
 
-async function nextMatchNumber(tournamentId, session) {
-  const latest = await queryWithSession(
-    Match.findOne({ tournamentId }).sort({ matchNumber: -1 }).select('matchNumber').lean(),
+async function nextMatchNumber(tournament, session) {
+  const matches = await queryWithSession(
+    Match.find({ tournamentId: tournament._id }).select('matchNumber').lean(),
     session,
   )
-  return (latest?.matchNumber || 0) + 1
+  return nextNumericMatchNumber(tournament, matches)
 }
 
 export async function courtHasActiveOccupancy(courtId, { excludeSeriesId, excludeMatchId, session } = {}) {
@@ -300,7 +302,7 @@ export async function buildSeriesSummary(seriesId, session = null) {
       const matchGames = gamesByMatch.get(String(match._id)) || []
       return {
         id: String(match._id),
-        matchNumber: match.matchNumber,
+        matchNumber: formatMatchCode(match.matchNumber),
         seriesMatchNumber: match.seriesMatchNumber,
         status: match.status,
         winnerTeamId: match.winnerTeamId ? String(match.winnerTeamId) : null,
@@ -385,7 +387,7 @@ async function createSeriesLegacy(actor, payload) {
 
   const created = await withSafeTransaction(async (session) => {
     const seriesNumber = await nextSeriesNumber(input.tournamentId, session)
-    const firstMatchNumber = await nextMatchNumber(input.tournamentId, session)
+    const firstMatchNumber = await nextMatchNumber(tournament, session)
     const scoringConfig = resolveScoringConfig(tournament.scoringConfig)
     const scheduledAt = toScheduledAt(input.matchDate, input.startTime)
 

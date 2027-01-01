@@ -49,3 +49,17 @@ export function formatDateOnly(value) {
 export function compareDateOnly(left, right) {
   return parseDateOnly(left).getTime() - parseDateOnly(right).getTime()
 }
+
+/** Weekday of a stored calendar date, evaluated in Asia/Dhaka without shifting the date. */
+export function weekdayInDhaka(value) {
+  const dateOnly = formatDateOnly(value)
+  if (!dateOnly) {
+    return ''
+  }
+
+  const [year, month, day] = dateOnly.split('-').map(Number)
+  return new Intl.DateTimeFormat('en-GB', {
+    weekday: 'long',
+    timeZone: 'Asia/Dhaka',
+  }).format(new Date(Date.UTC(year, month - 1, day)))
+}

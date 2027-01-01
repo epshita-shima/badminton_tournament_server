@@ -5,7 +5,10 @@ import {
   assignMatchScorekeeperHandler,
   cancelMatchHandler,
   createMatchHandler,
+  deleteMatchHandler,
   getMatchHandler,
+  downloadMatchSchedulePdfHandler,
+  getMatchScheduleHandler,
   getNextMatchNumberHandler,
   listAssignableScorekeepersHandler,
   listEligibleTeamsHandler,
@@ -23,6 +26,7 @@ import {
   startNextGameHandler,
   undoLastPointHandler,
 } from '../../controllers/liveScoringController.js'
+import { listTournamentResultsHandler } from '../../controllers/resultsController.js'
 import { authenticate } from '../../middleware/authenticate.js'
 import { authorizeRoles, rejectViewerWrites } from '../../middleware/authorize.js'
 import { USER_ROLES } from '../../constants/roles.js'
@@ -35,6 +39,9 @@ router.get('/', listMatchesHandler)
 router.post('/', managers, rejectViewerWrites, createMatchHandler)
 router.get('/eligible-teams', listEligibleTeamsHandler)
 router.get('/next-number', managers, getNextMatchNumberHandler)
+router.get('/schedule', getMatchScheduleHandler)
+router.get('/schedule/pdf', managers, downloadMatchSchedulePdfHandler)
+router.get('/results', listTournamentResultsHandler)
 router.get('/scorekeepers', managers, listAssignableScorekeepersHandler)
 router.get('/live', listLiveMatchesHandler)
 router.get('/:matchId/access', getMatchAccess)
@@ -53,5 +60,6 @@ router.get('/:matchId', getMatchHandler)
 router.patch('/:matchId', managers, rejectViewerWrites, updateMatchHandler)
 router.patch('/:matchId/status', managers, rejectViewerWrites, updateMatchStatusHandler)
 router.post('/:matchId/cancel', managers, rejectViewerWrites, cancelMatchHandler)
+router.delete('/:matchId', managers, rejectViewerWrites, deleteMatchHandler)
 
 export default router

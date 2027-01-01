@@ -173,14 +173,15 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(teamB._id),
         matchDate: '2026-12-28',
         startTime: '10:00',
+        matchNumber: '001',
         notes: 'Court briefing at 09:45',
       },
     })
 
     assert.equal(response.status, 201)
     assert.equal(payload.match.status, 'scheduled')
-    assert.equal(payload.match.matchNumber, 1)
-    assert.equal(payload.match.matchCode, 'MNR-001')
+    assert.equal(payload.match.matchNumber, '001')
+    assert.equal(payload.match.matchCode, '001')
     assert.equal(payload.match.teamA.id, String(teamA._id))
     assert.equal(payload.match.teamB.id, String(teamB._id))
     assert.equal(payload.match.matchDate, '2026-12-28')
@@ -202,6 +203,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(teamA._id),
         matchDate: '2026-12-28',
         startTime: '11:00',
+        matchNumber: '099',
       },
     })
 
@@ -219,6 +221,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(foreignTeam._id),
         matchDate: '2026-12-28',
         startTime: '11:00',
+        matchNumber: '098',
       },
     })
 
@@ -236,6 +239,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(new mongoose.Types.ObjectId()),
         matchDate: '2026-12-28',
         startTime: '11:00',
+        matchNumber: '097',
       },
     })
     assert.equal(missing.response.status, 400)
@@ -249,6 +253,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(withdrawnTeam._id),
         matchDate: '2026-12-28',
         startTime: '11:00',
+        matchNumber: '096',
       },
     })
     assert.equal(withdrawn.response.status, 400)
@@ -265,7 +270,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(teamC._id),
         matchDate: '2026-12-28',
         startTime: '12:00',
-        matchNumber: 1,
+        matchNumber: '001',
       },
     })
 
@@ -288,11 +293,12 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(teamC._id),
         matchDate: '2026-12-28',
         startTime: '13:00',
+        matchNumber: '002',
       },
     })
 
     assert.equal(response.status, 201)
-    assert.equal(payload.match.matchCode, 'MNR-002')
+    assert.equal(payload.match.matchCode, '002')
   })
 
   test('rejects unauthorized tournament access', async () => {
@@ -306,6 +312,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(teamB._id),
         matchDate: '2026-12-29',
         startTime: '09:00',
+        matchNumber: '095',
       },
     })
 
@@ -314,7 +321,7 @@ describe('match management', { concurrency: 1 }, () => {
 
   test('rejects scorekeeper create and edit operations', async () => {
     const scorekeeperToken = await login('scorekeeper@example.com')
-    const created = await Match.findOne({ tournamentId, matchNumber: 1 })
+    const created = await Match.findOne({ tournamentId, matchNumber: '001' })
 
     const createAttempt = await request('/api/v1/matches', {
       method: 'POST',
@@ -325,6 +332,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(teamB._id),
         matchDate: '2026-12-29',
         startTime: '09:00',
+        matchNumber: '094',
       },
     })
     const editAttempt = await request(`/api/v1/matches/${created._id}`, {
@@ -339,7 +347,7 @@ describe('match management', { concurrency: 1 }, () => {
 
   test('allows viewers to read matches and rejects writes', async () => {
     const viewerToken = await login('viewer@example.com')
-    const created = await Match.findOne({ tournamentId, matchNumber: 1 })
+    const created = await Match.findOne({ tournamentId, matchNumber: '001' })
 
     const list = await request(`/api/v1/matches?tournamentId=${tournamentId}`, { token: viewerToken })
     const details = await request(`/api/v1/matches/${created._id}`, { token: viewerToken })
@@ -352,6 +360,7 @@ describe('match management', { concurrency: 1 }, () => {
         teamB: String(teamB._id),
         matchDate: '2026-12-29',
         startTime: '09:00',
+        matchNumber: '093',
       },
     })
 
@@ -361,7 +370,7 @@ describe('match management', { concurrency: 1 }, () => {
   })
 
   test('preserves cancelled match history', async () => {
-    const created = await Match.findOne({ tournamentId, matchNumber: 1 })
+    const created = await Match.findOne({ tournamentId, matchNumber: '001' })
     const cancelled = await request(`/api/v1/matches/${created._id}/cancel`, {
       method: 'POST',
       token,
@@ -372,12 +381,12 @@ describe('match management', { concurrency: 1 }, () => {
     assert.equal(cancelled.payload.match.status, 'cancelled')
     assert.equal(details.response.status, 200)
     assert.equal(details.payload.match.status, 'cancelled')
-    assert.equal(details.payload.match.matchCode, 'MNR-001')
+    assert.equal(details.payload.match.matchCode, '001')
     assert.equal(await Match.countDocuments({ _id: created._id }), 1)
   })
 
   test('prevents team changes after scoring has started', async () => {
-    const created = await Match.findOne({ tournamentId, matchNumber: 2 })
+    const created = await Match.findOne({ tournamentId, matchNumber: '002' })
     created.status = 'live'
     created.startedAt = new Date()
     await created.save()

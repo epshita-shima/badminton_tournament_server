@@ -12,6 +12,7 @@ import { canAccessTournament } from './tournamentService.js'
 import { Tournament } from '../models/Tournament.js'
 import { matchHasStarted } from './matchService.js'
 import { assertCourtScheduleAvailable } from './matchValidationService.js'
+import { Game } from '../models/Game.js'
 import { toPublicMatch } from '../utils/sanitizeMatch.js'
 
 const ASSIGNABLE_STATUSES = [MATCH_STATUSES.SCHEDULED, MATCH_STATUSES.READY]
@@ -79,7 +80,7 @@ async function loadScorekeeper(scorekeeperId) {
 
 async function serializeAssignedMatch(matchId) {
   const populated = await Match.findById(matchId)
-    .populate('tournamentId', 'name status assignedAdminIds')
+    .populate('tournamentId', 'name status assignedAdminIds groups')
     .populate({ path: 'teamA', populate: { path: 'players' } })
     .populate({ path: 'teamB', populate: { path: 'players' } })
     .populate('courtId', 'name code status description')
@@ -88,7 +89,8 @@ async function serializeAssignedMatch(matchId) {
     .populate('assignmentHistory.assignedScorekeeperId', 'name email role employeeId')
     .populate('createdBy', 'name')
 
-  return toPublicMatch(populated)
+  const games = await Game.find({ matchId }).select('status winnerTeamId').lean()
+  return toPublicMatch(populated, games)
 }
 
 async function saveAssignment(actor, match, { courtId, assignedScorekeeperId }, action) {

@@ -184,6 +184,7 @@ describe('best of three sets in one match', { concurrency: 1 }, () => {
           teamB: String(teamB._id),
           matchDate: '2026-12-28',
           startTime: '10:00',
+          matchNumber: '001',
         },
       })
     ).payload.match
@@ -197,6 +198,7 @@ describe('best of three sets in one match', { concurrency: 1 }, () => {
           teamB: String(teamD._id),
           matchDate: '2026-12-28',
           startTime: '11:00',
+          matchNumber: '002',
         },
       })
     ).payload.match

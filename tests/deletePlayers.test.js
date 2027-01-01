@@ -189,6 +189,7 @@ describe('player deletion', { concurrency: 1 }, () => {
           teamB: String(opponentTeam._id),
           matchDate: '2026-12-28',
           startTime: '10:00',
+          matchNumber: '001',
         },
       })
     ).payload.match

@@ -51,6 +51,8 @@ export function toPublicTournament(tournament, { admins = [] } = {}) {
     status,
     displayStatus: normalizeTournamentStatus(status),
     scoringConfig: toPublicScoringConfig(tournament.scoringConfig),
+    matchNumberStart: tournament.matchNumberStart || 1,
+    defaultMatchDurationMinutes: tournament.defaultMatchDurationMinutes || 45,
     assignedAdminIds: (tournament.assignedAdminIds || []).map((id) => String(id._id || id)),
     assignedAdmins,
     createdBy: tournament.createdBy

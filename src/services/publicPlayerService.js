@@ -7,6 +7,7 @@ import { MATCH_STATUSES, TEAM_REGISTRATION_STATUSES } from '../constants/statuse
 import { AppError } from '../utils/AppError.js'
 import { formatDateOnly } from '../utils/dateOnly.js'
 import { formatMatchCode } from '../utils/sanitizeMatch.js'
+import { pairDisplayName, teamPairPopulate } from '../utils/teamDisplay.js'
 import { toPublicDirectoryPlayer, toPublicPlayerProfile } from '../utils/sanitizePublicPlayer.js'
 import { assertValidObjectId } from '../validators/objectId.js'
 import { deriveScoreboard } from './scoreAuditService.js'
@@ -63,8 +64,8 @@ async function loadMatchesAndEvents(teamIds) {
     $or: [{ teamA: { $in: teamIds } }, { teamB: { $in: teamIds } }],
   })
     .populate('tournamentId', 'name')
-    .populate('teamA', 'name players')
-    .populate('teamB', 'name players')
+    .populate(teamPairPopulate('teamA'))
+    .populate(teamPairPopulate('teamB'))
     .sort({ matchDate: -1, matchNumber: -1 })
     .lean()
 
@@ -184,11 +185,12 @@ function summarizePlayer(playerId, teams, matches, eventsByMatch, gamesByMatch =
     const opponent = side === 'A' ? match.teamB : match.teamA
     matchHistory.push({
       matchId: String(match._id),
-      matchNumber: match.matchNumber,
+      matchNumber: formatMatchCode(match.matchNumber),
       matchCode: formatMatchCode(match.matchNumber),
       tournamentId,
       tournamentName: match.tournamentId?.name || '',
       opponentTeam: opponent?.name || '',
+      opponentPairName: pairDisplayName(opponent),
       matchDate: formatDateOnly(match.matchDate) || formatDateOnly(match.scheduledAt),
       status: match.status,
       result,

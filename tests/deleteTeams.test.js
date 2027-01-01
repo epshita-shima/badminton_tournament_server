@@ -192,6 +192,7 @@ describe('team deletion', { concurrency: 1 }, () => {
           teamB: String(assignedOpponent.team._id),
           matchDate: '2026-12-28',
           startTime: '10:00',
+          matchNumber: '001',
         },
       })
     ).payload.match
@@ -215,6 +216,7 @@ describe('team deletion', { concurrency: 1 }, () => {
           teamB: String(scoredOpponent.team._id),
           matchDate: '2026-12-28',
           startTime: '11:00',
+          matchNumber: '002',
         },
       })
     ).payload.match

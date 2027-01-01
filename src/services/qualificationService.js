@@ -12,6 +12,7 @@ import { AppError } from '../utils/AppError.js'
 import { idsAreEqual } from '../utils/objectId.js'
 import { formatMatchCode } from '../utils/sanitizeMatch.js'
 import { formatDateOnly } from '../utils/dateOnly.js'
+import { pairDisplayName, teamPairPopulate } from '../utils/teamDisplay.js'
 import { assertValidObjectId } from '../validators/objectId.js'
 import {
   validateQualificationChangeInput,
@@ -20,6 +21,7 @@ import {
 import { canManageTournaments } from './permissionService.js'
 import { canAccessTournament } from './tournamentService.js'
 import { withSafeTransaction } from './transactionService.js'
+import { buildLeagueQualificationReview } from './qualificationReviewService.js'
 
 const UNFINISHED_MATCH_STATUSES = [MATCH_STATUSES.SCHEDULED, MATCH_STATUSES.READY, MATCH_STATUSES.LIVE]
 
@@ -72,25 +74,32 @@ async function getUnfinishedMatches(teamId, session) {
   const query = Match.find({
     ...teamMatchFilter(teamId),
     status: { $in: UNFINISHED_MATCH_STATUSES },
-  }).select('matchNumber status')
+    stage: { $ne: 'knockout' },
+  }).select('matchNumber status stage')
   return session ? query.session(session) : query
 }
 
-function serializeHistoryEvent(event) {
+function serializeHistoryEvent(event, actor) {
   const changedBy = event.changedBy && typeof event.changedBy === 'object' ? event.changedBy : null
   const team = event.teamId && typeof event.teamId === 'object' ? event.teamId : null
+  const includeEmail = canManageTournaments(actor)
 
   return {
     id: String(event._id),
     tournamentId: String(event.tournamentId?._id || event.tournamentId),
     teamId: String(team?._id || event.teamId),
     teamName: team?.name || '',
+    pairName: pairDisplayName(team),
     previousStatus: event.previousStatus,
     newStatus: event.newStatus,
     action: event.action,
     reason: event.reason || '',
     changedBy: changedBy
-      ? { id: String(changedBy._id), name: changedBy.name || '', email: changedBy.email || '' }
+      ? {
+          id: String(changedBy._id),
+          name: changedBy.name || '',
+          ...(includeEmail ? { email: changedBy.email || '' } : {}),
+        }
       : { id: String(event.changedBy) },
     changedAt: event.changedAt || event.createdAt,
   }
@@ -113,12 +122,12 @@ function serializeMatchHistoryItem(match, teamId) {
   return {
     id: String(match._id),
     matchCode: formatMatchCode(match.matchNumber),
-    matchNumber: match.matchNumber,
+    matchNumber: formatMatchCode(match.matchNumber),
     roundName: match.roundName || '',
     status: match.status,
     result,
     opponent: opponent
-      ? { id: String(opponent._id || opponent), name: opponent.name || '' }
+      ? { id: String(opponent._id || opponent), name: opponent.name || '', pairName: pairDisplayName(opponent) }
       : null,
     winnerTeamId,
     matchDate: formatDateOnly(match.matchDate) || formatDateOnly(match.scheduledAt),
@@ -136,6 +145,8 @@ function buildStanding(team, matches) {
   return {
     teamId: String(team._id),
     teamName: team.name,
+    pairName: pairDisplayName(team),
+    officialTeamId: team.officialTeamId || null,
     registrationStatus: team.registrationStatus,
     qualificationStatus: currentQualificationStatus(team),
     played: completed.length,
@@ -154,7 +165,9 @@ export async function getTournamentQualification(actor, tournamentId) {
   const tournament = await loadTournamentForActor(actor, tournamentId)
   const [teams, matches] = await Promise.all([
     Team.find({ tournamentId: tournament._id }).populate('players', 'name').sort({ name: 1 }),
-    Match.find({ tournamentId: tournament._id }).select('teamA teamB status winnerTeamId'),
+    Match.find({ tournamentId: tournament._id, stage: { $ne: 'knockout' } }).select(
+      'teamA teamB status winnerTeamId stage',
+    ),
   ])
 
   const matchesByTeam = new Map()
@@ -183,6 +196,7 @@ export async function getTournamentQualification(actor, tournamentId) {
       canManage: canManageQualification(actor, tournament),
       readOnly: !canManageQualification(actor, tournament),
     },
+    leagueQualification: await buildLeagueQualificationReview(tournament),
   }
 }
 
@@ -193,8 +207,8 @@ export async function getTeamMatchHistory(actor, tournamentId, teamId) {
     tournamentId: tournament._id,
     ...teamMatchFilter(team._id),
   })
-    .populate('teamA', 'name')
-    .populate('teamB', 'name')
+    .populate(teamPairPopulate('teamA'))
+    .populate(teamPairPopulate('teamB'))
     .sort({ matchNumber: 1 })
 
   return {
@@ -217,13 +231,13 @@ export async function getQualificationHistory(actor, tournamentId, query = {}) {
   }
 
   const events = await QualificationEvent.find(filter)
-    .populate('teamId', 'name')
+    .populate(teamPairPopulate('teamId'))
     .populate('changedBy', 'name email')
     .sort({ changedAt: -1, createdAt: -1 })
 
   return {
     tournamentId: String(tournament._id),
-    items: events.map(serializeHistoryEvent),
+    items: events.map((event) => serializeHistoryEvent(event, actor)),
   }
 }
 
@@ -299,7 +313,7 @@ export async function changeTeamQualification(actor, tournamentId, teamId, body 
   })
 
   const populated = await QualificationEvent.findById(event._id)
-    .populate('teamId', 'name')
+    .populate(teamPairPopulate('teamId'))
     .populate('changedBy', 'name email')
 
   return {
@@ -340,7 +354,7 @@ export async function restoreTeamQualification(actor, tournamentId, teamId, body
   })
 
   const populated = await QualificationEvent.findById(event._id)
-    .populate('teamId', 'name')
+    .populate(teamPairPopulate('teamId'))
     .populate('changedBy', 'name email')
 
   return {

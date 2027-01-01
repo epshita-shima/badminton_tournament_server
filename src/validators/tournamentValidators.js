@@ -64,20 +64,6 @@ function uniqueObjectIds(values, fieldName) {
   return ids
 }
 
-export function validateTournamentDates({ tournamentDate, registrationStartDate, registrationEndDate }) {
-  if (compareRequiredDates(registrationStartDate, registrationEndDate) > 0) {
-    throw new AppError('Registration start date must not be after registration end date.', 400)
-  }
-
-  if (compareRequiredDates(registrationEndDate, tournamentDate) > 0) {
-    throw new AppError('Registration end date must not be after the tournament date.', 400)
-  }
-}
-
-function compareRequiredDates(left, right) {
-  return left.getTime() - right.getTime()
-}
-
 export function validateCreateTournamentInput(payload = {}) {
   const name = String(payload.name || '').trim()
   const venue = String(payload.venue || '').trim()
@@ -91,17 +77,12 @@ export function validateCreateTournamentInput(payload = {}) {
   }
 
   const tournamentDate = parseDateOnly(payload.tournamentDate || payload.startDate, 'Tournament date')
-  const registrationStartDate = parseDateOnly(payload.registrationStartDate, 'Registration start date')
-  const registrationEndDate = parseDateOnly(payload.registrationEndDate, 'Registration end date')
-  validateTournamentDates({ tournamentDate, registrationStartDate, registrationEndDate })
 
   return {
     name,
     venue,
     startDate: tournamentDate,
     endDate: payload.endDate ? parseDateOnly(payload.endDate, 'End date') : undefined,
-    registrationStartDate,
-    registrationEndDate,
     description: optionalString(payload.description, 'Description', 2000),
     organizer: optionalString(payload.organizer, 'Organizer', 160),
     bannerUrl: optionalUrl(payload.bannerUrl || payload.logo, 'Banner URL'),
@@ -137,20 +118,28 @@ export function validateUpdateTournamentInput(payload = {}) {
     updates.endDate = payload.endDate ? parseDateOnly(payload.endDate, 'End date') : null
   }
 
-  if (payload.registrationStartDate !== undefined) {
-    updates.registrationStartDate = parseDateOnly(payload.registrationStartDate, 'Registration start date')
-  }
-
-  if (payload.registrationEndDate !== undefined) {
-    updates.registrationEndDate = parseDateOnly(payload.registrationEndDate, 'Registration end date')
-  }
-
   if (payload.description !== undefined) {
     updates.description = optionalString(payload.description, 'Description', 2000)
   }
 
   if (payload.organizer !== undefined) {
     updates.organizer = optionalString(payload.organizer, 'Organizer', 160)
+  }
+
+  if (payload.matchNumberStart !== undefined) {
+    const matchNumberStart = Number(payload.matchNumberStart)
+    if (!Number.isInteger(matchNumberStart) || matchNumberStart < 1) {
+      throw new AppError('Match number start must be a positive integer.', 400)
+    }
+    updates.matchNumberStart = matchNumberStart
+  }
+
+  if (payload.defaultMatchDurationMinutes !== undefined) {
+    const duration = Number(payload.defaultMatchDurationMinutes)
+    if (!Number.isInteger(duration) || duration < 1 || duration > 240) {
+      throw new AppError('Default match duration must be a whole number of minutes from 1 to 240.', 400)
+    }
+    updates.defaultMatchDurationMinutes = duration
   }
 
   if (payload.bannerUrl !== undefined || payload.logo !== undefined) {

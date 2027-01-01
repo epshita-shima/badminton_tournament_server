@@ -41,6 +41,25 @@ const scoringConfigSchema = new mongoose.Schema(
   { _id: false },
 )
 
+const groupName = {
+  type: String,
+  required: [true, 'Group name is required.'],
+  trim: true,
+  maxlength: 60,
+}
+
+const tournamentGroupSchema = new mongoose.Schema({
+  name: groupName,
+  hasSubGroups: {
+    type: Boolean,
+    default: false,
+  },
+  subGroups: {
+    type: [new mongoose.Schema({ name: groupName })],
+    default: [],
+  },
+})
+
 const tournamentSchema = new mongoose.Schema(
   {
     name: {
@@ -80,6 +99,7 @@ const tournamentSchema = new mongoose.Schema(
         message: 'End date cannot be earlier than start date.',
       },
     },
+    // Historical only: no longer collected, shown, or used to open and close registration.
     registrationStartDate: {
       type: Date,
     },
@@ -107,6 +127,65 @@ const tournamentSchema = new mongoose.Schema(
     scoringConfig: {
       type: scoringConfigSchema,
       default: () => ({ ...DEFAULT_SCORING_CONFIG }),
+    },
+    // Divisions such as "Group A". Teams and matches refer to them by groupId and subGroupId.
+    groups: {
+      type: [tournamentGroupSchema],
+      default: [],
+    },
+    // Raised by every group change or assignment so that concurrent ones cannot overlap.
+    groupRevision: {
+      type: Number,
+    },
+    // Official Team IDs that must not be issued again after a move or removal.
+    retiredOfficialTeamIds: {
+      type: [String],
+      default: [],
+    },
+    // Per-slot qualification counts. Empty means the current official defaults are used.
+    qualificationRules: {
+      type: [
+        new mongoose.Schema(
+          {
+            groupId: { type: mongoose.Schema.Types.ObjectId, required: true },
+            subGroupId: { type: mongoose.Schema.Types.ObjectId, default: null },
+            qualifyCount: { type: Number, required: true, min: 0 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    qualificationTieResolutions: {
+      type: [
+        new mongoose.Schema(
+          {
+            groupId: { type: mongoose.Schema.Types.ObjectId, required: true },
+            subGroupId: { type: mongoose.Schema.Types.ObjectId, default: null },
+            teamIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+            reason: { type: String, trim: true, maxlength: 500, required: true },
+            resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            resolvedAt: { type: Date, default: Date.now },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    qualificationRevision: {
+      type: Number,
+      default: 0,
+    },
+    matchNumberStart: {
+      type: Number,
+      default: 1,
+      min: [1, 'Match number start must be at least 1.'],
+    },
+    defaultMatchDurationMinutes: {
+      type: Number,
+      default: 45,
+      min: [1, 'Default match duration must be at least 1 minute.'],
+      max: [240, 'Default match duration cannot exceed 240 minutes.'],
     },
     assignedAdminIds: {
       type: [
@@ -136,18 +215,6 @@ tournamentSchema.pre('validate', function validateTournament() {
     validateScoringConfig(this.scoringConfig)
   } catch (error) {
     this.invalidate('scoringConfig', error.message)
-  }
-
-  if (
-    this.registrationStartDate &&
-    this.registrationEndDate &&
-    this.registrationStartDate > this.registrationEndDate
-  ) {
-    this.invalidate('registrationEndDate', 'Registration start date must not be after registration end date.')
-  }
-
-  if (this.registrationEndDate && this.startDate && this.registrationEndDate > this.startDate) {
-    this.invalidate('registrationEndDate', 'Registration end date must not be after the tournament date.')
   }
 })
 

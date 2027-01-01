@@ -1,6 +1,7 @@
 import { TEAM_REGISTRATION_STATUS_VALUES } from '../constants/statuses.js'
 import { AppError } from '../utils/AppError.js'
 import { isValidObjectId } from '../utils/objectId.js'
+import { validateGroupAssignment } from './groupValidators.js'
 import { validatePlayerInput } from './playerValidators.js'
 
 function requiredTeamName(value, fieldName) {
@@ -32,10 +33,7 @@ export function validatePlayerSlot(slot, label) {
 const MAX_TEAMS_PER_SUBMISSION = 64
 
 function teamLabel(index) {
-  if (index < 26) {
-    return `Team ${String.fromCharCode(65 + index)}`
-  }
-  return `Team ${index + 1}`
+  return `Pair ${index + 1}`
 }
 
 function normalizeTeamsPayload(payload = {}) {
@@ -64,8 +62,6 @@ export function validateRegisterPairInput(payload = {}) {
     throw new AppError(`A single submission cannot register more than ${MAX_TEAMS_PER_SUBMISSION} teams.`, 400)
   }
 
-  const seenNames = new Set()
-
   const normalizedTeams = teams.map((team, index) => {
     const label = teamLabel(index)
     const players = team?.players
@@ -75,11 +71,6 @@ export function validateRegisterPairInput(payload = {}) {
     }
 
     const name = requiredTeamName(team?.name, `${label} name`)
-    const nameKey = name.toLowerCase()
-    if (seenNames.has(nameKey)) {
-      throw new AppError('Team names must be unique within the tournament.', 400)
-    }
-    seenNames.add(nameKey)
 
     const normalizedPlayers = [
       validatePlayerSlot(players[0], `${label} Player 1`),
@@ -90,6 +81,7 @@ export function validateRegisterPairInput(payload = {}) {
       name,
       players: normalizedPlayers,
       ...validateTeamLeader(team, label, normalizedPlayers),
+      groupAssignment: validateGroupAssignment(team),
     }
   })
 
@@ -162,6 +154,11 @@ export function validateUpdateTeamInput(payload = {}) {
 
   if (payload.leaderIndex !== undefined || payload.leaderPlayerId !== undefined) {
     Object.assign(updates, validateTeamLeader(payload, 'Team', payload.players || []))
+  }
+
+  const groupAssignment = validateGroupAssignment(payload)
+  if (groupAssignment) {
+    updates.groupAssignment = groupAssignment
   }
 
   if (Object.keys(updates).length === 0) {

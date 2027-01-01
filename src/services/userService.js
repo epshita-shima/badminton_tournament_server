@@ -1,3 +1,4 @@
+import { Tournament } from '../models/Tournament.js'
 import { User } from '../models/User.js'
 import { USER_ROLES } from '../constants/roles.js'
 import { AppError } from '../utils/AppError.js'
@@ -10,7 +11,7 @@ import {
   validateStatusInput,
   validateUpdateUserInput,
 } from '../validators/authValidators.js'
-import { canAssignRole, canManageUsers } from './permissionService.js'
+import { canAssignRole, canManageTournamentAccess, canManageUsers } from './permissionService.js'
 import { revokeAllUserRefreshTokens } from './tokenService.js'
 
 function escapeRegex(value) {
@@ -23,6 +24,27 @@ function assertCanManageUsers(actor) {
   }
 }
 
+async function resolveTournamentAccess(actor, tournamentIds) {
+  if (tournamentIds === undefined) {
+    return undefined
+  }
+
+  if (!canManageTournamentAccess(actor)) {
+    throw new AppError('You are not allowed to change tournament access.', 403)
+  }
+
+  if (!tournamentIds.length) {
+    return []
+  }
+
+  const tournaments = await Tournament.find({ _id: { $in: tournamentIds } }).select('_id')
+  if (tournaments.length !== tournamentIds.length) {
+    throw new AppError('One or more tournaments were not found.', 400)
+  }
+
+  return tournamentIds
+}
+
 export async function createUser(actor, payload) {
   assertCanManageUsers(actor)
   const input = validateCreateUserInput(payload)
@@ -31,6 +53,8 @@ export async function createUser(actor, payload) {
     throw new AppError('You cannot assign that role.', 403)
   }
 
+  const authorizedTournamentIds = (await resolveTournamentAccess(actor, input.authorizedTournamentIds)) || []
+
   const user = await User.create({
     name: input.name,
     email: input.email,
@@ -38,7 +62,7 @@ export async function createUser(actor, payload) {
     role: input.role,
     employeeId: input.employeeId,
     profileImage: input.profileImage,
-    authorizedTournamentIds: input.authorizedTournamentIds || [],
+    authorizedTournamentIds,
   })
 
   return toPublicUser(user)
@@ -104,7 +128,12 @@ export async function updateUser(actor, userId, payload) {
     throw new AppError('You cannot update a Super Admin account.', 403)
   }
 
-  Object.assign(user, validateUpdateUserInput(payload))
+  const updates = validateUpdateUserInput(payload)
+  if (updates.authorizedTournamentIds !== undefined) {
+    updates.authorizedTournamentIds = await resolveTournamentAccess(actor, updates.authorizedTournamentIds)
+  }
+
+  Object.assign(user, updates)
   await user.save()
   return toPublicUser(user)
 }

@@ -9,7 +9,7 @@ import { assertValidObjectId } from '../validators/objectId.js'
 import { validatePlayerInput } from '../validators/playerValidators.js'
 import { buildPlayerSearchFilter } from './playerQueryService.js'
 import { canAccessTournament } from './tournamentService.js'
-import { canManageTournaments } from './permissionService.js'
+import { canManageTournaments, canViewStaffPlayerDetails } from './permissionService.js'
 import { withSafeTransaction } from './transactionService.js'
 
 function escapeRegex(value) {
@@ -49,9 +49,15 @@ async function loadRegistrations(playerIds) {
   return registrations
 }
 
-async function serializePlayers(players) {
+async function serializePlayers(players, actor) {
   const registrations = await loadRegistrations(players.map((player) => player._id))
-  return players.map((player) => toPublicPlayer(player, { registrations: registrations.get(String(player._id)) || [] }))
+  const includePrivate = canViewStaffPlayerDetails(actor)
+  return players.map((player) =>
+    toPublicPlayer(player, {
+      registrations: registrations.get(String(player._id)) || [],
+      includePrivate,
+    }),
+  )
 }
 
 export async function findReusablePlayer({ employeeId, phone, session } = {}) {
@@ -132,6 +138,7 @@ export async function listPlayers(actor, query = {}) {
     search: query.search,
     isActive:
       query.isActive === undefined ? undefined : query.isActive === 'true' || query.isActive === true,
+    includePrivate: canViewStaffPlayerDetails(actor),
   })
 
   if (query.employeeId) {
@@ -139,7 +146,14 @@ export async function listPlayers(actor, query = {}) {
   }
 
   if (query.phone) {
+    if (!canViewStaffPlayerDetails(actor)) {
+      throw new AppError('You are not allowed to search by phone number.', 403)
+    }
     filter.phone = { $regex: escapeRegex(String(query.phone).trim()), $options: 'i' }
+  }
+
+  if (query.employeeId && !canViewStaffPlayerDetails(actor)) {
+    throw new AppError('You are not allowed to search by Employee ID.', 403)
   }
 
   if (query.department) {
@@ -165,7 +179,7 @@ export async function listPlayers(actor, query = {}) {
   ])
 
   return {
-    items: await serializePlayers(items),
+    items: await serializePlayers(items, actor),
     departments: departments.filter(Boolean).sort((left, right) => left.localeCompare(right)),
     pagination: {
       page,
@@ -183,7 +197,7 @@ export async function getPlayerById(actor, playerId) {
     throw new AppError('Player not found.', 404)
   }
 
-  const [serialized] = await serializePlayers([player])
+  const [serialized] = await serializePlayers([player], actor)
   return serialized
 }
 
@@ -199,7 +213,7 @@ export async function createPlayer(actor, payload) {
   }
 
   const { player } = await createPlayerRecord(input)
-  return toPublicPlayer(player)
+  return toPublicPlayer(player, { includePrivate: true })
 }
 
 export async function updatePlayer(actor, playerId, payload) {

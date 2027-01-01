@@ -1,5 +1,4 @@
 import { TOURNAMENT_STATUSES } from '../constants/statuses.js'
-import { formatDateOnly } from '../utils/dateOnly.js'
 
 const CLOSED_STATUSES = [
   TOURNAMENT_STATUSES.ONGOING,
@@ -7,30 +6,12 @@ const CLOSED_STATUSES = [
   TOURNAMENT_STATUSES.CANCELLED,
 ]
 
-export function getTodayDateOnly(now = new Date()) {
-  return formatDateOnly(now)
+/** Registration is open until the tournament starts, is completed, or is cancelled. */
+export function isTournamentRegistrationOpen(tournament) {
+  return Boolean(tournament) && !CLOSED_STATUSES.includes(tournament.status)
 }
 
-export function isTournamentRegistrationOpen(tournament, today = getTodayDateOnly()) {
-  if (!tournament || CLOSED_STATUSES.includes(tournament.status)) {
-    return false
-  }
-
-  const start = formatDateOnly(tournament.registrationStartDate)
-  const end = formatDateOnly(tournament.registrationEndDate)
-
-  if (start && today < start) {
-    return false
-  }
-
-  if (end && today > end) {
-    return false
-  }
-
-  return true
-}
-
-export function getRegistrationClosedReason(tournament, today = getTodayDateOnly()) {
+export function getRegistrationClosedReason(tournament) {
   if (!tournament) {
     return 'Tournament not found.'
   }
@@ -45,17 +26,6 @@ export function getRegistrationClosedReason(tournament, today = getTodayDateOnly
 
   if (tournament.status === TOURNAMENT_STATUSES.ONGOING) {
     return 'Registration is closed because this tournament is already ongoing.'
-  }
-
-  const start = formatDateOnly(tournament.registrationStartDate)
-  const end = formatDateOnly(tournament.registrationEndDate)
-
-  if (start && today < start) {
-    return `Registration opens on ${start}.`
-  }
-
-  if (end && today > end) {
-    return `Registration closed on ${end}.`
   }
 
   return ''

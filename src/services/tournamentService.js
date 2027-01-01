@@ -1,7 +1,13 @@
+import { Match } from '../models/Match.js'
+import { QualificationEvent } from '../models/QualificationEvent.js'
+import { ScoreEvent } from '../models/ScoreEvent.js'
+import { Series } from '../models/Series.js'
+import { Team } from '../models/Team.js'
 import { Tournament } from '../models/Tournament.js'
 import { User } from '../models/User.js'
 import { USER_ROLES } from '../constants/roles.js'
 import {
+  MATCH_STATUSES,
   TOURNAMENT_READ_ONLY_STATUSES,
   TOURNAMENT_STATUSES,
 } from '../constants/statuses.js'
@@ -13,13 +19,13 @@ import {
   validateAssignedAdminsInput,
   validateCreateTournamentInput,
   validateScoringConfigInput,
-  validateTournamentDates,
   validateTournamentStatusInput,
   validateUpdateTournamentInput,
 } from '../validators/tournamentValidators.js'
 import { mergeScoringConfig } from './scoringConfigService.js'
 import { canManageTournaments, isAuthorizedForTournament } from './permissionService.js'
 import { removeLocalTournamentBanner } from '../utils/tournamentBanner.js'
+import { withSafeTransaction } from './transactionService.js'
 
 const STATUS_TRANSITIONS = Object.freeze({
   [TOURNAMENT_STATUSES.DRAFT]: [TOURNAMENT_STATUSES.UPCOMING, TOURNAMENT_STATUSES.CANCELLED],
@@ -78,7 +84,7 @@ export async function buildAccessFilter(user) {
   return { _id: { $in: [] } }
 }
 
-async function loadTournament(tournamentId) {
+export async function loadTournament(tournamentId) {
   assertValidObjectId(tournamentId, 'tournamentId')
   const tournament = await Tournament.findById(tournamentId)
   if (!tournament) {
@@ -146,13 +152,13 @@ async function syncAdminAssignments(tournamentId, previousIds, nextIds) {
   }
 }
 
-function assertWritable(tournament) {
+export function assertWritable(tournament) {
   if (TOURNAMENT_READ_ONLY_STATUSES.includes(tournament.status)) {
     throw new AppError('Completed and cancelled tournaments are read-only.', 409)
   }
 }
 
-function assertCanWrite(user, tournament) {
+export function assertCanWrite(user, tournament) {
   if (!canManageTournaments(user) || !canAccessTournament(user, tournament, { write: true })) {
     throw new AppError('You are not allowed to manage this tournament.', 403)
   }
@@ -177,8 +183,6 @@ export async function createTournament(actor, payload) {
     venue: input.venue,
     startDate: input.startDate,
     endDate: input.endDate,
-    registrationStartDate: input.registrationStartDate,
-    registrationEndDate: input.registrationEndDate,
     description: input.description,
     organizer: input.organizer,
     bannerUrl: input.bannerUrl,
@@ -272,14 +276,6 @@ export async function updateTournament(actor, tournamentId, payload) {
   const previousBannerUrl = tournament.bannerUrl || tournament.logo || ''
   Object.assign(tournament, updates)
 
-  if (tournament.registrationStartDate && tournament.registrationEndDate && tournament.startDate) {
-    validateTournamentDates({
-      tournamentDate: tournament.startDate,
-      registrationStartDate: tournament.registrationStartDate,
-      registrationEndDate: tournament.registrationEndDate,
-    })
-  }
-
   await tournament.save()
 
   if (updates.bannerUrl !== undefined && previousBannerUrl && previousBannerUrl !== updates.bannerUrl) {
@@ -301,6 +297,16 @@ export async function updateTournamentStatus(actor, tournamentId, payload) {
   const allowed = STATUS_TRANSITIONS[tournament.status] || []
   if (!allowed.includes(nextStatus)) {
     throw new AppError(`Cannot change tournament status from ${tournament.status} to ${nextStatus}.`, 409)
+  }
+
+  if (nextStatus === TOURNAMENT_STATUSES.COMPLETED) {
+    const unfinished = await Match.countDocuments({
+      tournamentId: tournament._id,
+      status: { $in: [MATCH_STATUSES.SCHEDULED, MATCH_STATUSES.READY, MATCH_STATUSES.LIVE] },
+    })
+    if (unfinished > 0) {
+      throw new AppError('Complete or cancel every unfinished match before completing the tournament.', 409)
+    }
   }
 
   tournament.status = nextStatus
@@ -340,4 +346,68 @@ export async function getTournamentAdmins(actor, tournamentId) {
     tournamentId: tournament.id,
     items: tournament.assignedAdmins,
   }
+}
+
+const TOURNAMENT_DELETE_BLOCKED_MESSAGE =
+  'This tournament cannot be permanently deleted because teams, matches, standings history, Series records, or scoring history exist. Existing teams, matches, sets, and ScoreEvents were left unchanged.'
+
+async function tournamentHasDependentRecords(tournamentId, session) {
+  const [team, match, series, scoreEvent, qualificationEvent] = await Promise.all([
+    Team.findOne({ tournamentId }).select('_id').session(session || null).lean(),
+    Match.findOne({ tournamentId }).select('_id').session(session || null).lean(),
+    Series.findOne({ tournamentId }).select('_id').session(session || null).lean(),
+    ScoreEvent.findOne({ tournamentId }).select('_id').session(session || null).lean(),
+    QualificationEvent.findOne({ tournamentId }).select('_id').session(session || null).lean(),
+  ])
+
+  return Boolean(team || match || series || scoreEvent || qualificationEvent)
+}
+
+export async function deleteTournament(actor, tournamentId) {
+  if (!canManageTournaments(actor)) {
+    throw new AppError('You are not allowed to delete tournaments.', 403)
+  }
+
+  assertValidObjectId(tournamentId, 'tournamentId')
+
+  const result = await withSafeTransaction(async (session) => {
+    const tournament = await Tournament.findById(tournamentId).session(session || null)
+    if (!tournament) {
+      throw new AppError('Tournament not found.', 404)
+    }
+    if (!canAccessTournament(actor, tournament, { write: true })) {
+      throw new AppError('You are not allowed to delete this tournament.', 403)
+    }
+    if (await tournamentHasDependentRecords(tournament._id, session)) {
+      throw new AppError(TOURNAMENT_DELETE_BLOCKED_MESSAGE, 409)
+    }
+
+    const deleted = await Tournament.findOneAndDelete({ _id: tournament._id }).session(session || null)
+    if (!deleted) {
+      throw new AppError('Tournament not found.', 404)
+    }
+    if (await tournamentHasDependentRecords(deleted._id, session)) {
+      if (!session) {
+        await Tournament.create(deleted.toObject())
+      }
+      throw new AppError(TOURNAMENT_DELETE_BLOCKED_MESSAGE, 409)
+    }
+
+    return {
+      deleted: true,
+      tournamentId: String(tournament._id),
+      bannerUrl: tournament.bannerUrl || tournament.logo || '',
+    }
+  })
+
+  await User.updateMany(
+    { authorizedTournamentIds: tournamentId },
+    { $pull: { authorizedTournamentIds: tournamentId } },
+  )
+
+  if (result.bannerUrl) {
+    await removeLocalTournamentBanner(result.bannerUrl)
+  }
+
+  return { deleted: true, tournamentId: result.tournamentId }
 }

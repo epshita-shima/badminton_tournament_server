@@ -2,11 +2,30 @@ import { Game } from '../models/Game.js'
 import { Match } from '../models/Match.js'
 import { Team } from '../models/Team.js'
 import { Tournament } from '../models/Tournament.js'
-import { GAME_STATUSES, MATCH_STATUSES, MATCH_WIN_POINTS } from '../constants/statuses.js'
+import {
+  isGroupAName,
+  isGroupBName,
+  officialLeagueSlot,
+  officialLeagueSlots,
+  leagueSetupFromTournament,
+  sameLeagueSlot,
+} from '../constants/leagueStructure.js'
+import { GAME_STATUSES, MATCH_STATUSES, TEAM_REGISTRATION_STATUSES } from '../constants/statuses.js'
 import { AppError } from '../utils/AppError.js'
 import { idsAreEqual } from '../utils/objectId.js'
+import { pairDisplayName } from '../utils/teamDisplay.js'
+import { formatMatchCode } from '../utils/sanitizeMatch.js'
 import { assertValidObjectId } from '../validators/objectId.js'
 import { canAccessTournament } from './tournamentService.js'
+import {
+  applyCompletedMatch,
+  compareStandings,
+  emptyStandingTotals,
+  finalizeStanding,
+  rankStandings,
+} from './standingsCalculation.js'
+
+export { compareStandings }
 
 async function loadTournamentForActor(actor, tournamentId) {
   assertValidObjectId(tournamentId, 'tournamentId')
@@ -26,55 +45,194 @@ function emptyStanding(team) {
   return {
     teamId: String(team._id),
     teamName: team.name,
-    matchesPlayed: 0,
-    matchesWon: 0,
-    matchesLost: 0,
-    tournamentPoints: 0,
-    setsPlayed: 0,
-    setsWon: 0,
-    setsLost: 0,
-    totalPointsScored: 0,
-    totalPointsConceded: 0,
-    totalScore: 0,
-    extra: 0,
+    pairName: pairDisplayName(team),
+    officialTeamId: team.officialTeamId || null,
+    ...emptyStandingTotals(),
   }
 }
 
-export function compareStandings(left, right) {
-  if (right.tournamentPoints !== left.tournamentPoints) {
-    return right.tournamentPoints - left.tournamentPoints
+function gamesByMatchId(games) {
+  const grouped = new Map()
+  for (const game of games) {
+    const key = String(game.matchId)
+    if (!grouped.has(key)) {
+      grouped.set(key, [])
+    }
+    grouped.get(key).push(game)
   }
-  if (right.matchesWon !== left.matchesWon) {
-    return right.matchesWon - left.matchesWon
+  return grouped
+}
+
+function standingRows(teams, matches, gamesByMatch) {
+  return teams.map((team) => {
+    const row = emptyStanding(team)
+    const teamMatches = matches.filter(
+      (match) => idsAreEqual(match.teamA, team._id) || idsAreEqual(match.teamB, team._id),
+    )
+
+    for (const match of teamMatches) {
+      applyCompletedMatch(row, match, gamesByMatch.get(String(match._id)) || [], team._id)
+    }
+
+    return finalizeStanding(row)
+  })
+}
+
+export function teamInSlot(team, slot) {
+  return Boolean(
+    slot?.configured &&
+      idsAreEqual(team.groupId, slot.groupId) &&
+      String(team.subGroupId || '') === String(slot.subGroupId || ''),
+  )
+}
+
+export function leagueMatchForSlot(match, slot, teamsById, tournament) {
+  if (match.stage === 'knockout') {
+    return false
   }
-  if (right.setsWon !== left.setsWon) {
-    return right.setsWon - left.setsWon
+  if (!slot?.configured || !idsAreEqual(match.groupId, slot.groupId)) {
+    return false
+  }
+  if (String(match.subGroupId || '') !== String(slot.subGroupId || '')) {
+    return false
   }
 
-  const leftExtra = left.extra ?? left.totalPointsScored - left.totalPointsConceded
-  const rightExtra = right.extra ?? right.totalPointsScored - right.totalPointsConceded
-  if (rightExtra !== leftExtra) {
-    return rightExtra - leftExtra
+  const teamA = teamsById.get(String(match.teamA))
+  const teamB = teamsById.get(String(match.teamB))
+  return Boolean(
+    teamA &&
+      teamB &&
+      sameLeagueSlot(officialLeagueSlot(tournament, teamA), slot) &&
+      sameLeagueSlot(officialLeagueSlot(tournament, teamB), slot),
+  )
+}
+
+function reviewTeam(team) {
+  return {
+    teamId: String(team._id),
+    pairName: pairDisplayName(team),
+    officialTeamId: team.officialTeamId || null,
+    groupId: team.groupId ? String(team.groupId) : null,
+    subGroupId: team.subGroupId ? String(team.subGroupId) : null,
+  }
+}
+
+export function buildLeagueReview(tournament, teams, matches) {
+  const registered = teams.filter((team) => team.registrationStatus === TEAM_REGISTRATION_STATUSES.REGISTERED)
+  const ungroupedTeams = registered.filter((team) => !team.groupId).map(reviewTeam)
+  const conflictingTeams = registered
+    .filter((team) => team.groupId && !officialLeagueSlot(tournament, team))
+    .map(reviewTeam)
+  const teamsMissingOfficialId = registered
+    .filter((team) => officialLeagueSlot(tournament, team) && !team.officialTeamId)
+    .map(reviewTeam)
+  const unrecognizedGroups = (tournament.groups || [])
+    .filter((group) => !isGroupAName(group.name) && !isGroupBName(group.name))
+    .map((group) => ({ id: String(group._id), name: group.name }))
+  const duplicateOfficialTeamIds = []
+  const seenIds = new Map()
+  for (const team of teams) {
+    if (!team.officialTeamId) {
+      continue
+    }
+    if (seenIds.has(team.officialTeamId)) {
+      duplicateOfficialTeamIds.push(team.officialTeamId)
+    } else {
+      seenIds.set(team.officialTeamId, String(team._id))
+    }
   }
 
-  const leftScore = left.totalScore ?? left.totalPointsScored
-  const rightScore = right.totalScore ?? right.totalPointsScored
-  if (rightScore !== leftScore) {
-    return rightScore - leftScore
-  }
+  const teamsById = new Map(teams.map((team) => [String(team._id), team]))
+  const unlinkedLeagueMatchDetails = matches.flatMap((match) => {
+    const teamA = teamsById.get(String(match.teamA))
+    const teamB = teamsById.get(String(match.teamB))
+    const slotA = officialLeagueSlot(tournament, teamA || {})
+    const slotB = officialLeagueSlot(tournament, teamB || {})
+    if (match.stage === 'knockout' || !sameLeagueSlot(slotA, slotB) || leagueMatchForSlot(match, slotA, teamsById, tournament)) {
+      return []
+    }
 
-  return left.teamName.localeCompare(right.teamName)
+    let reason = 'Match is not linked to the official league slot.'
+    if (!match.groupId) {
+      reason = 'Match is missing groupId.'
+    } else if (!idsAreEqual(match.groupId, slotA.groupId)) {
+      reason = 'Match groupId does not match the teams official league group.'
+    } else if (String(match.subGroupId || '') !== String(slotA.subGroupId || '')) {
+      reason = 'Match subGroupId does not match the teams official league sub-group.'
+    } else if (!teamA || !teamB) {
+      reason = 'One or both teams are missing from the tournament team list.'
+    } else if (!sameLeagueSlot(officialLeagueSlot(tournament, teamA), slotA) || !sameLeagueSlot(officialLeagueSlot(tournament, teamB), slotA)) {
+      reason = 'One or both teams are not assigned to this official league slot.'
+    }
+
+    return [
+      {
+        matchId: String(match._id),
+        matchNumber: formatMatchCode(match.matchNumber),
+        status: match.status,
+        stage: match.stage || '',
+        reason,
+      },
+    ]
+  })
+
+  return {
+    ungroupedTeams,
+    conflictingTeams,
+    teamsMissingOfficialId,
+    unrecognizedGroups,
+    duplicateOfficialTeamIds: [...new Set(duplicateOfficialTeamIds)],
+    unlinkedLeagueMatches: unlinkedLeagueMatchDetails.length,
+    unlinkedLeagueMatchDetails,
+  }
+}
+
+export async function buildLeagueTables(tournament) {
+  const [teams, matches] = await Promise.all([
+    Team.find({ tournamentId: tournament._id }).populate('players', 'name').sort({ name: 1 }),
+    Match.find({ tournamentId: tournament._id }).lean(),
+  ])
+  const completedMatches = matches.filter((match) => match.status === MATCH_STATUSES.COMPLETED)
+  const matchIds = completedMatches.map((match) => match._id)
+  const games = matchIds.length
+    ? await Game.find({ matchId: { $in: matchIds }, status: GAME_STATUSES.COMPLETED }).lean()
+    : []
+  const gamesByMatch = gamesByMatchId(games)
+  const teamsById = new Map(teams.map((team) => [String(team._id), team]))
+  const slots = officialLeagueSlots(tournament)
+
+  const leagueTables = slots.map((slot) => {
+    const slotTeams = teams.filter(
+      (team) => team.registrationStatus === TEAM_REGISTRATION_STATUSES.REGISTERED && teamInSlot(team, slot),
+    )
+    const slotMatches = completedMatches.filter((match) => leagueMatchForSlot(match, slot, teamsById, tournament))
+    return {
+      key: slot.key,
+      title: slot.title,
+      prefix: slot.prefix,
+      groupId: slot.groupId,
+      subGroupId: slot.subGroupId,
+      configured: slot.configured,
+      standings: rankStandings(standingRows(slotTeams, slotMatches, gamesByMatch)),
+    }
+  })
+
+  return {
+    leagueTables,
+    leagueReview: buildLeagueReview(tournament, teams, matches),
+    leagueSetup: leagueSetupFromTournament(tournament),
+  }
 }
 
 export async function buildTeamStandings(tournamentId) {
   const [teams, matches] = await Promise.all([
-    Team.find({ tournamentId }).sort({ name: 1 }),
-    Match.find({ tournamentId, status: MATCH_STATUSES.COMPLETED }),
+    Team.find({ tournamentId }).populate('players', 'name').sort({ name: 1 }),
+    Match.find({ tournamentId, status: MATCH_STATUSES.COMPLETED, stage: { $ne: 'knockout' } }).lean(),
   ])
 
   const matchIds = matches.map((match) => match._id)
   const games = matchIds.length
-    ? await Game.find({ matchId: { $in: matchIds }, status: GAME_STATUSES.COMPLETED })
+    ? await Game.find({ matchId: { $in: matchIds }, status: GAME_STATUSES.COMPLETED }).lean()
     : []
 
   const gamesByMatch = new Map()
@@ -93,48 +251,19 @@ export async function buildTeamStandings(tournamentId) {
     )
 
     for (const match of teamMatches) {
-      const isTeamA = idsAreEqual(match.teamA, team._id)
-      row.matchesPlayed += 1
-      if (idsAreEqual(match.winnerTeamId, team._id)) {
-        row.matchesWon += 1
-        row.tournamentPoints += MATCH_WIN_POINTS
-      } else {
-        row.matchesLost += 1
-      }
-
-      for (const game of gamesByMatch.get(String(match._id)) || []) {
-        if (isTeamA) {
-          row.totalPointsScored += game.teamAScore || 0
-          row.totalPointsConceded += game.teamBScore || 0
-        } else {
-          row.totalPointsScored += game.teamBScore || 0
-          row.totalPointsConceded += game.teamAScore || 0
-        }
-
-        if (idsAreEqual(game.winnerTeamId, team._id)) {
-          row.setsWon += 1
-        } else if (game.winnerTeamId) {
-          row.setsLost += 1
-        }
-      }
+      applyCompletedMatch(row, match, gamesByMatch.get(String(match._id)) || [], team._id)
     }
 
-    row.setsPlayed = row.setsWon + row.setsLost
-    row.totalScore = row.totalPointsScored
-    row.extra = row.totalPointsScored - row.totalPointsConceded
-    return row
+    return finalizeStanding(row)
   })
 
-  standings.sort(compareStandings)
-  return standings.map((row, index) => ({
-    ...row,
-    position: index + 1,
-  }))
+  return rankStandings(standings)
 }
 
 export async function getTournamentStandings(actor, tournamentId) {
   const tournament = await loadTournamentForActor(actor, tournamentId)
   const standings = await buildTeamStandings(tournament._id)
+  const league = await buildLeagueTables(tournament)
 
   return {
     tournament: {
@@ -143,5 +272,8 @@ export async function getTournamentStandings(actor, tournamentId) {
       status: tournament.status,
     },
     standings,
+    leagueTables: league.leagueTables,
+    leagueReview: league.leagueReview,
+    leagueSetup: league.leagueSetup,
   }
 }
