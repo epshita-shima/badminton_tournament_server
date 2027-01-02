@@ -7,6 +7,7 @@ import {
   getPublicDashboardManOfTheTournament,
   getTournamentPlayerStats,
   listLiveMatches,
+  listPublicLiveMatches,
   recordPoint,
   startMatchScoring,
   startNextGame,
@@ -26,6 +27,15 @@ export async function getPublicMatchScoreboardHandler(req, res, next) {
   try {
     const scoreboard = await getPublicMatchScoreboard(req.params.matchId)
     return sendSuccess(res, { scoreboard })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function listPublicLiveMatchesHandler(_req, res, next) {
+  try {
+    const items = await listPublicLiveMatches()
+    return sendSuccess(res, { items })
   } catch (error) {
     return next(error)
   }

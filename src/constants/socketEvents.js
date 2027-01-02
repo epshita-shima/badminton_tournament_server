@@ -11,5 +11,7 @@ export const SOCKET_EVENTS = Object.freeze({
   MATCH_UNSUBSCRIBE: 'match:unsubscribe',
   MATCH_SCORE_UPDATED: 'match:scoreUpdated',
   MATCH_STATUS_UPDATED: 'match:statusUpdated',
+  LIVE_SUBSCRIBE: 'live:subscribe',
+  LIVE_UNSUBSCRIBE: 'live:unsubscribe',
   TOURNAMENT_UPDATED: 'tournament:updated',
 })

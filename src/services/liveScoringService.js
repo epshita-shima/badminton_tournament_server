@@ -105,18 +105,49 @@ function canCorrectMatch(actor, match, tournament) {
   return canManageTournaments(actor) && canScoreMatch(actor, match, tournament)
 }
 
+function matchTournamentId(match) {
+  if (!match?.tournamentId) {
+    return null
+  }
+
+  return match.tournamentId._id || match.tournamentId
+}
+
+async function existingTournamentIdsFor(matches) {
+  const tournamentIds = [
+    ...new Set(matches.map((match) => String(matchTournamentId(match) || '')).filter(Boolean)),
+  ]
+  const existingTournaments = tournamentIds.length
+    ? await Tournament.find({ _id: { $in: tournamentIds } }).select('_id')
+    : []
+  return new Set(existingTournaments.map((tournament) => String(tournament._id)))
+}
+
+function matchHasExistingTournament(match, existingTournamentIds) {
+  const tournamentId = matchTournamentId(match)
+  return Boolean(tournamentId && existingTournamentIds.has(String(tournamentId)))
+}
+
 async function loadMatchContext(matchId, session) {
   assertValidObjectId(matchId, 'matchId')
-  const match = await queryWithSession(Match.findById(matchId).populate(MATCH_POPULATE), session)
+  const match = await queryWithSession(Match.findById(matchId), session)
   if (!match) {
     throw new AppError('Match not found.', 404)
   }
 
-  const tournament =
-    match.tournamentId && typeof match.tournamentId === 'object'
-      ? match.tournamentId
-      : await queryWithSession(Tournament.findById(match.tournamentId), session)
+  // Read the stored reference before populate. A missing tournament makes
+  // Mongoose replace tournamentId with null, which would otherwise hide the original id.
+  const tournamentId = matchTournamentId(match)
+  if (session) {
+    match.$session(session)
+  }
+  await match.populate(MATCH_POPULATE)
 
+  if (!tournamentId) {
+    throw new AppError('Tournament not found.', 404)
+  }
+
+  const tournament = await queryWithSession(Tournament.findById(tournamentId), session)
   if (!tournament) {
     throw new AppError('Tournament not found.', 404)
   }
@@ -1106,6 +1137,25 @@ export async function getPublicDashboardManOfTheTournament(query = {}) {
   }
 }
 
+export async function listPublicLiveMatches() {
+  const matches = await Match.find({ status: MATCH_STATUSES.LIVE }).sort({
+    startedAt: -1,
+    matchDate: 1,
+    startTime: 1,
+  })
+
+  const existingTournamentIds = await existingTournamentIdsFor(matches)
+
+  const items = []
+  for (const match of matches) {
+    if (!matchHasExistingTournament(match, existingTournamentIds)) {
+      continue
+    }
+    items.push(await buildScoreboard(null, match._id, { publicView: true }))
+  }
+  return items
+}
+
 export async function listLiveMatches(actor) {
   const filter = {
     status: { $in: [MATCH_STATUSES.SCHEDULED, MATCH_STATUSES.READY, MATCH_STATUSES.LIVE, MATCH_STATUSES.COMPLETED] },
@@ -1117,9 +1167,15 @@ export async function listLiveMatches(actor) {
     filter.tournamentId = { $in: tournaments.map((item) => item._id) }
   }
 
-  const matches = await Match.find(filter).populate(MATCH_POPULATE).sort({ status: 1, matchDate: 1, startTime: 1 })
+  // Read stored tournament references before populate. Missing tournaments are
+  // skipped so one orphan match cannot fail the whole live-match list.
+  const matches = await Match.find(filter).sort({ status: 1, matchDate: 1, startTime: 1 })
+  const existingTournamentIds = await existingTournamentIdsFor(matches)
   const items = []
   for (const match of matches) {
+    if (!matchHasExistingTournament(match, existingTournamentIds)) {
+      continue
+    }
     items.push(await buildScoreboard(actor, match._id))
   }
   return items

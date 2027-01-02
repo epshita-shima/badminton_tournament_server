@@ -16,6 +16,10 @@ export function matchRoom(matchId) {
   return `match:${String(matchId)}`
 }
 
+export function liveMatchesRoom() {
+  return 'live-matches'
+}
+
 async function resolveSocketUser(socket) {
   const token = socket.handshake.auth?.token || socket.handshake.query?.token
   if (!token) {
@@ -106,6 +110,16 @@ export function initializeSocket(httpServer) {
       if (typeof ack === 'function') ack({ success: true })
     })
 
+    socket.on(SOCKET_EVENTS.LIVE_SUBSCRIBE, async (_payload, ack) => {
+      await socket.join(liveMatchesRoom())
+      if (typeof ack === 'function') ack({ success: true })
+    })
+
+    socket.on(SOCKET_EVENTS.LIVE_UNSUBSCRIBE, async (_payload, ack) => {
+      await socket.leave(liveMatchesRoom())
+      if (typeof ack === 'function') ack({ success: true })
+    })
+
     socket.on(SOCKET_EVENTS.DISCONNECT, (reason) => {
       logger.info(`Socket disconnected: ${socket.id} (${reason})`)
     })
@@ -128,11 +142,15 @@ export function emitMatchScoreUpdate(matchId, payload) {
     return
   }
 
-  io.to(matchRoom(matchId)).emit(SOCKET_EVENTS.MATCH_SCORE_UPDATED, payload)
-  io.to(matchRoom(matchId)).emit(SOCKET_EVENTS.MATCH_STATUS_UPDATED, {
+  const statusPayload = {
     matchId: String(matchId),
     status: payload?.match?.status || payload?.status,
-  })
+  }
+
+  io.to(matchRoom(matchId)).emit(SOCKET_EVENTS.MATCH_SCORE_UPDATED, payload)
+  io.to(matchRoom(matchId)).emit(SOCKET_EVENTS.MATCH_STATUS_UPDATED, statusPayload)
+  io.to(liveMatchesRoom()).emit(SOCKET_EVENTS.MATCH_SCORE_UPDATED, payload)
+  io.to(liveMatchesRoom()).emit(SOCKET_EVENTS.MATCH_STATUS_UPDATED, statusPayload)
 }
 
 export async function closeSocketServer() {
