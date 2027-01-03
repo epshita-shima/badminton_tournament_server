@@ -74,16 +74,14 @@ async function matchHasStartedInSession(match, session) {
     return true
   }
 
-  const [startedGame, scoreEvent] = await Promise.all([
-    queryWithSession(
-      Game.exists({
-        matchId: match._id,
-        $or: [{ startedAt: { $ne: null } }, { status: { $in: [GAME_STATUSES.LIVE, GAME_STATUSES.COMPLETED] } }],
-      }),
-      session,
-    ),
-    queryWithSession(ScoreEvent.exists({ matchId: match._id }), session),
-  ])
+  const startedGame = await queryWithSession(
+    Game.exists({
+      matchId: match._id,
+      $or: [{ startedAt: { $ne: null } }, { status: { $in: [GAME_STATUSES.LIVE, GAME_STATUSES.COMPLETED] } }],
+    }),
+    session,
+  )
+  const scoreEvent = await queryWithSession(ScoreEvent.exists({ matchId: match._id }), session)
   return Boolean(startedGame) || Boolean(scoreEvent)
 }
 

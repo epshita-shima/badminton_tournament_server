@@ -212,10 +212,9 @@ function publicScorekeeper(user, { includePrivate = true } = {}) {
 }
 
 async function loadGamesAndEvents(matchId, session) {
-  const [games, events] = await Promise.all([
-    queryWithSession(Game.find({ matchId }).sort({ gameNumber: 1 }), session),
-    queryWithSession(ScoreEvent.find({ matchId }).sort({ recordedAt: 1, _id: 1 }), session),
-  ])
+  // MongoDB Atlas transactions reject concurrent operations on one session.
+  const games = await queryWithSession(Game.find({ matchId }).sort({ gameNumber: 1 }), session)
+  const events = await queryWithSession(ScoreEvent.find({ matchId }).sort({ recordedAt: 1, _id: 1 }), session)
   return { games, events }
 }
 
@@ -814,27 +813,59 @@ export async function recordPoint(actor, matchId, payload = {}) {
 }
 
 export async function undoLastPoint(actor, matchId, payload = {}) {
-  const clientEventId = payload.clientEventId ? String(payload.clientEventId).trim() : ''
-  const scoreboard = await withSafeTransaction(async (session) => {
-    const { match, tournament, config } = await loadMatchContext(matchId, session)
-    requireScoringAccess(actor, match, tournament)
-    requireOpenTournament(tournament)
+  const clientEventId = payload.clientEventId
+    ? String(payload.clientEventId).trim()
+    : ''
 
-    if (match.status === MATCH_STATUSES.COMPLETED && !canManageTournaments(actor)) {
-      throw new AppError('Completed match results can only be changed by an authorized administrator.', 403)
+  const scoreboard = await withSafeTransaction(async (session) => {
+    const { match, tournament, config } = await loadMatchContext(
+      matchId,
+      session,
+    )
+
+    requireScoringAccess(actor, match, tournament)
+
+    // Completed tournament: only authorized tournament managers can undo.
+    requireOpenTournament(tournament, {
+      allowCompletedCorrection: canManageTournaments(actor),
+    })
+
+    // Completed match: only authorized administrators can undo.
+    if (
+      match.status === MATCH_STATUSES.COMPLETED &&
+      !canManageTournaments(actor)
+    ) {
+      throw new AppError(
+        'Completed match results can only be changed by an authorized administrator.',
+        403,
+      )
     }
 
-    const existing = await findExistingClientEvent(match._id, clientEventId, session)
+    // Prevent duplicate undo requests.
+    const existing = await findExistingClientEvent(
+      match._id,
+      clientEventId,
+      session,
+    )
+
     if (existing) {
       return buildScoreboard(actor, matchId, { session })
     }
 
-    const events = await queryWithSession(ScoreEvent.find({ matchId: match._id }), session)
+    // Load all scoring events.
+    const events = await queryWithSession(
+      ScoreEvent.find({ matchId: match._id }),
+      session,
+    )
+
+    // Find the latest active point.
     const lastEvent = latestActiveEvent(events)
+
     if (!lastEvent) {
       throw new AppError('There is no scoring event to undo.', 409)
     }
 
+    // Validate that this point has not already been reversed.
     await assertScoreEventReversal({
       matchId: match._id,
       gameId: lastEvent.gameId,
@@ -842,6 +873,7 @@ export async function undoLastPoint(actor, matchId, payload = {}) {
       relatedEventId: lastEvent._id,
     })
 
+    // Create an audit record instead of deleting the original point.
     await ScoreEvent.create(
       [
         {
@@ -862,13 +894,19 @@ export async function undoLastPoint(actor, matchId, payload = {}) {
       sessionOption(session),
     )
 
+    // Recalculate scores, set status and match status.
     await rebuildMatchState(match, tournament, config, session)
+
     return buildScoreboard(actor, matchId, { session })
   })
 
+  // Publish the updated scoreboard to public viewers.
   await publishScoreboard(matchId)
+
   return scoreboard
 }
+
+
 
 export async function correctPoint(actor, matchId, payload = {}) {
   const clientEventId = payload.clientEventId ? String(payload.clientEventId).trim() : ''

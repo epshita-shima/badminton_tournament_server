@@ -19,7 +19,7 @@ import { canManageTournaments } from './permissionService.js'
 import { assertCanWrite, assertWritable, canAccessTournament, loadTournament } from './tournamentService.js'
 import { withSafeTransaction } from './transactionService.js'
 
-const MAX_GROUPS = 50
+
 
 function sessionOption(session) {
   return session ? { session } : {}
@@ -69,11 +69,7 @@ function assertNameAvailable(items, name, message, currentId) {
   }
 }
 
-function assertRoomForAnother(items, label) {
-  if (items.length >= MAX_GROUPS) {
-    throw new AppError(`No more than ${MAX_GROUPS} ${label} are allowed.`, 400)
-  }
-}
+
 
 function assertOfficialGroupShape(tournament, { name, hasSubGroups }, currentId) {
   if (isGroupAName(name)) {
@@ -185,7 +181,7 @@ const DUPLICATE_SUB_GROUP_MESSAGE = 'A sub-group with this name already exists i
 export async function createGroup(actor, tournamentId, payload) {
   return changeGroups(actor, tournamentId, (tournament) => {
     const input = validateCreateGroupInput(payload)
-    assertRoomForAnother(tournament.groups, 'groups')
+
     assertNameAvailable(tournament.groups, input.name, DUPLICATE_GROUP_MESSAGE)
     assertOfficialGroupShape(tournament, input)
     tournament.groups.push(input)
@@ -229,7 +225,7 @@ export async function createSubGroup(actor, tournamentId, groupId, payload) {
     if (!group.hasSubGroups) {
       throw new AppError(`Turn on sub-groups for ${group.name} before adding one.`, 409)
     }
-    assertRoomForAnother(group.subGroups, 'sub-groups')
+    
     assertNameAvailable(group.subGroups, name, DUPLICATE_SUB_GROUP_MESSAGE)
     assertOfficialSubGroupName(group, name)
     group.subGroups.push({ name })
